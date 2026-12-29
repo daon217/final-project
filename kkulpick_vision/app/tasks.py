@@ -10,7 +10,7 @@ import gc
 import hashlib
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 import redis
 
 from app.celery_app import celery_app
@@ -45,7 +45,8 @@ def get_session_key(session_id: str) -> str:
 def initialize_session_in_redis(
     session_id: str,
     product_name: Optional[str],
-    price: Optional[int],
+    price: Optional[Union[int, float]],
+    currency: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     [Phase 1] `/api/v1/vision/init` 호출 시 Redis에 세션 상태 해시(Hash)를 생성합니다.
@@ -58,7 +59,7 @@ def initialize_session_in_redis(
     clean_name = product_name.strip() if has_product_name else ""
     category = classify_product_category(clean_name) if clean_name else "unknown"
 
-    # 명확한 일반 상품(비식품·비화장품)은 성분표가 없으므로 15프레임 탐색을 돌리지 않고 즉시 조기 종료한다.
+    # 명확한 일반 상품(비식품)은 성분표가 없으므로 25프레임 탐색을 돌리지 않고 즉시 조기 종료한다.
     if category == "general_product":
         session_data = {
             "session_id": session_id,
@@ -66,6 +67,7 @@ def initialize_session_in_redis(
             "frame_count": "0",
             "product_name": clean_name,
             "price": str(price) if price is not None else "",
+            "currency": (currency or "").upper(),
             "source_of_meta": source_of_meta,
             "product_category": category,
             "ingredients": json.dumps([], ensure_ascii=False),
@@ -79,6 +81,7 @@ def initialize_session_in_redis(
             "frame_count": "0",
             "product_name": clean_name,
             "price": str(price) if price is not None else "",
+            "currency": (currency or "").upper(),
             "source_of_meta": source_of_meta,
             "product_category": category,
             "ingredients": json.dumps([], ensure_ascii=False),
@@ -148,28 +151,47 @@ def extract_metadata_fallback_task(session_id: str, first_frame_b64: str) -> Dic
         tiles = split_into_horizontal_tiles(image)
         detected_title = None
         detected_category = "unknown"
+        detected_price: Optional[Union[int, float]] = None
+        detected_currency: Optional[str] = None
         first_tile_items = []
 
         if tiles:
             tile0_img = tiles[0][1]
             first_tile_items = ocr_engine.run_ocr(tile0_img)
             th, tw = tile0_img.shape[:2]
-            detected_title, detected_category, _breadcrumbs = ocr_engine.extract_product_title_and_category(
-                first_tile_items, img_width=tw, img_height=th
-            )
+            if hasattr(ocr_engine, "extract_product_metadata_with_currency"):
+                detected_title, detected_category, _breadcrumbs, detected_price, detected_currency = (
+                    ocr_engine.extract_product_metadata_with_currency(
+                        first_tile_items, img_width=tw, img_height=th
+                    )
+                )
+            elif hasattr(ocr_engine, "extract_product_metadata"):
+                detected_title, detected_category, _breadcrumbs, detected_price = (
+                    ocr_engine.extract_product_metadata(
+                        first_tile_items, img_width=tw, img_height=th
+                    )
+                )
+            else:
+                detected_title, detected_category, _breadcrumbs = (
+                    ocr_engine.extract_product_title_and_category(
+                        first_tile_items, img_width=tw, img_height=th
+                    )
+                )
 
         # 명확한 일반 상품(노트북·가전·패션·가구 등)은 성분표 탐색 없이 즉시 조기 종료(Early Exit)
         if detected_category == "general_product":
-            r.hset(
-                key,
-                mapping={
-                    "init_frame_hash": img_hash,
-                    "init_cached_ingredients": "[]",
-                    "product_name": detected_title or "",
-                    "source_of_meta": "vision_fallback",
-                    "product_category": detected_category,
-                },
-            )
+            gen_mapping: Dict[str, str] = {
+                "init_frame_hash": img_hash,
+                "init_cached_ingredients": "[]",
+                "product_name": detected_title or "",
+                "source_of_meta": "vision_fallback",
+                "product_category": detected_category,
+            }
+            if detected_price is not None and not r.hget(key, "price"):
+                gen_mapping["price"] = str(detected_price)
+                if detected_currency:
+                    gen_mapping["currency"] = detected_currency
+            r.hset(key, mapping=gen_mapping)
             finalize_session_state(
                 r=r,
                 session_id=session_id,
@@ -178,11 +200,13 @@ def extract_metadata_fallback_task(session_id: str, first_frame_b64: str) -> Dic
                 message="일반 상품(성분표 불필요)으로 판단되어 상품명 추출 후 즉시 분석을 종료했습니다.",
             )
             logger.info(
-                f"[Phase 1 일반 상품 조기 종료] session={session_id}, 상품명='{detected_title}'"
+                f"[Phase 1 일반 상품 조기 종료] session={session_id}, 상품명='{detected_title}', 가격={detected_price} {detected_currency or ''}"
             )
             return {
                 "session_id": session_id,
                 "product_name": detected_title,
+                "price": detected_price,
+                "currency": detected_currency,
                 "product_category": detected_category,
                 "source_of_meta": "vision_fallback",
                 "updated": bool(detected_title),
@@ -222,24 +246,29 @@ def extract_metadata_fallback_task(session_id: str, first_frame_b64: str) -> Dic
             "init_cached_ingredients": json.dumps(cached_ingredients, ensure_ascii=False),
             "product_category": detected_category,
         }
+        if detected_price is not None and not r.hget(key, "price"):
+            cache_mapping["price"] = str(detected_price)
+            if detected_currency:
+                cache_mapping["currency"] = detected_currency
 
         if detected_title:
             cache_mapping["product_name"] = detected_title
             cache_mapping["source_of_meta"] = "vision_fallback"
             r.hset(key, mapping=cache_mapping)
             logger.info(
-                f"[Phase 1 Fallback 완료] session={session_id}, 추출된 상품명='{detected_title}'"
+                f"[Phase 1 Fallback 완료] session={session_id}, 추출된 상품명='{detected_title}', 가격={detected_price}"
             )
             return {
                 "session_id": session_id,
                 "product_name": detected_title,
+                "price": detected_price,
                 "source_of_meta": "vision_fallback",
                 "updated": True,
             }
         else:
             cache_mapping["source_of_meta"] = "vision_fallback"
             r.hset(key, mapping=cache_mapping)
-            return {"session_id": session_id, "updated": False}
+            return {"session_id": session_id, "price": detected_price, "updated": False}
     finally:
         # 0초 차 프레임 이미지 메모리 즉시 해제
         del image
@@ -428,14 +457,28 @@ def process_frame_task(
                 if tls is not None:
                     tls.last_scan_info = None
                 cur_title = session_state.get("product_name") or ""
+                cur_price = session_state.get("price") or ""
                 tw, th = scan_info.get("tile0_size", (0, 0))
                 t0_items = scan_info.get("tile0_items") or []
                 new_title = None
+                new_price: Optional[Union[int, float]] = None
+                new_currency: Optional[str] = None
                 breadcrumbs: List[str] = []
-                if not cur_title and t0_items and tw > 0 and th > 0:
-                    new_title, _, breadcrumbs = eng.extract_product_title_and_category(
-                        t0_items, img_width=tw, img_height=th
-                    )
+                if (not cur_title or not cur_price) and t0_items and tw > 0 and th > 0:
+                    if hasattr(eng, "extract_product_metadata_with_currency"):
+                        new_title, _, breadcrumbs, new_price, new_currency = (
+                            eng.extract_product_metadata_with_currency(
+                                t0_items, img_width=tw, img_height=th
+                            )
+                        )
+                    elif hasattr(eng, "extract_product_metadata"):
+                        new_title, _, breadcrumbs, new_price = eng.extract_product_metadata(
+                            t0_items, img_width=tw, img_height=th
+                        )
+                    else:
+                        new_title, _, breadcrumbs = eng.extract_product_title_and_category(
+                            t0_items, img_width=tw, img_height=th
+                        )
                 dyn_cat = classify_product_category(
                     cur_title or new_title,
                     breadcrumbs=breadcrumbs,
@@ -444,6 +487,10 @@ def process_frame_task(
                 updates: Dict[str, str] = {}
                 if not cur_title and new_title:
                     updates["product_name"] = new_title
+                if not cur_price and new_price is not None:
+                    updates["price"] = str(new_price)
+                    if new_currency:
+                        updates["currency"] = new_currency
                 if dyn_cat != "unknown":
                     updates["product_category"] = dyn_cat
                 if updates:
