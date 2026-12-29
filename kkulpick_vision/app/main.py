@@ -6,9 +6,10 @@ Non-blocking I/O 방식으로 수신하여 즉시 Celery 분산 큐로 밀어 �
 (JSON Base64 요청과 Multipart/form-data UploadFile 요청을 모두 지원합니다.)
 """
 
+import asyncio
 import base64
 import json
-from typing import Optional
+from typing import List, Optional, Union
 from fastapi import FastAPI, HTTPException, Request, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -24,6 +25,7 @@ from app.tasks import (
     initialize_session_in_redis,
     process_frame_task,
 )
+from app.vision.pipeline import analyze_offline_images
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -73,6 +75,117 @@ async def _extract_payload_from_request(request: Request) -> dict:
         )
 
 
+def _parse_optional_price(raw_price) -> Optional[Union[int, float]]:
+    if raw_price in (None, ""):
+        return None
+    s = str(raw_price).replace(",", "").strip()
+    if not s:
+        return None
+    val = float(s)
+    return int(val) if val.is_integer() and "." not in s else round(val, 2)
+
+
+# ==============================================================================
+# [오프라인 단건 동기 분석] 사진 직접 촬영 / 파일 업로드 즉시 JSON 반환 엔드포인트
+# ==============================================================================
+@app.post(
+    f"{settings.API_V1_STR}/analyze",
+    response_model=VisionAnalysisResultResponse,
+    status_code=status.HTTP_200_OK,
+    summary="[오프라인] 사진 1~N장 즉시 분석 및 6필드 JSON 반환",
+)
+async def analyze_offline_upload(request: Request) -> VisionAnalysisResultResponse:
+    """
+    **[오프라인 버전 단건 동기 분석]**
+    - 사용자가 직접 촬영하거나 업로드한 이미지 1~N장(앞면·뒷면·스크린샷 등)을
+      Redis/Celery 대기 없이 즉시 분석하여 최종 6필드 JSON(`VisionAnalysisResultResponse`)을 반환합니다.
+    - `multipart/form-data`(`files`, `file`, `image` 필드명 모두 지원) 및
+      `application/json`(`images: [b64, ...]` 또는 `image: b64`) 양쪽을 모두 지원합니다.
+    """
+    content_type = request.headers.get("content-type", "")
+    uploaded_frames: List[dict] = []
+    session_id: Optional[str] = None
+    product_name: Optional[str] = None
+    raw_price = None
+
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        form = await request.form()
+        for key, value in form.multi_items():
+            if isinstance(value, UploadFile) or hasattr(value, "read"):
+                raw_bytes = await value.read()
+                if raw_bytes:
+                    uploaded_frames.append(
+                        {
+                            "filename": getattr(value, "filename", None) or f"upload_{len(uploaded_frames)}.png",
+                            "bytes": raw_bytes,
+                        }
+                    )
+            elif key == "session_id":
+                session_id = str(value)
+            elif key == "product_name":
+                product_name = str(value)
+            elif key == "price":
+                raw_price = value
+    else:
+        try:
+            payload = await request.json()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"지원하지 않는 요청 포맷입니다 (JSON 또는 multipart/form-data 필요): {exc}",
+            )
+        session_id = payload.get("session_id")
+        product_name = payload.get("product_name")
+        raw_price = payload.get("price")
+
+        raw_images = payload.get("images")
+        if raw_images is None and payload.get("image"):
+            raw_images = [payload.get("image")]
+        if isinstance(raw_images, list):
+            for idx, item in enumerate(raw_images):
+                if not item or not isinstance(item, str):
+                    continue
+                b64_body = item.split(",", 1)[1] if "," in item else item
+                try:
+                    raw_bytes = base64.b64decode(b64_body)
+                except Exception as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"이미지 #{idx} Base64 디코딩 실패: {exc}",
+                    )
+                if raw_bytes:
+                    uploaded_frames.append({"filename": f"image_{idx}.png", "bytes": raw_bytes})
+
+    if not uploaded_frames:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="최소 1개의 이미지(files / file / image / images)가 필요합니다.",
+        )
+
+    parsed_price: Optional[Union[int, float]] = None
+    if raw_price not in (None, ""):
+        try:
+            parsed_price = _parse_optional_price(raw_price)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="price는 숫자(정수 또는 소수)여야 합니다.",
+            ) from exc
+
+    try:
+        output = await asyncio.to_thread(
+            analyze_offline_images,
+            uploaded_frames,
+            session_id,
+            product_name,
+            parsed_price,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return VisionAnalysisResultResponse(**output["result"])
+
+
 # ==============================================================================
 # [Phase 1] 투트랙 비동기 수신 및 메타데이터 Fallback 엔드포인트
 # ==============================================================================
@@ -103,7 +216,11 @@ async def init_vision_session(request: Request) -> AsyncDispatchResponse:
 
     product_name: Optional[str] = payload.get("product_name")
     raw_price = payload.get("price")
-    price: Optional[int] = int(raw_price) if raw_price not in (None, "") else None
+    try:
+        price: Optional[Union[int, float]] = _parse_optional_price(raw_price)
+    except ValueError:
+        price = None
+    currency: Optional[str] = payload.get("currency")
     first_frame_image: Optional[str] = payload.get("first_frame_image")
 
     # 1. Redis에 초기 세션 해시 생성 (명확한 일반 상품이면 Phase 1에서 즉시 조기 종료)
@@ -111,6 +228,7 @@ async def init_vision_session(request: Request) -> AsyncDispatchResponse:
         session_id=session_id,
         product_name=product_name,
         price=price,
+        currency=currency,
     )
 
     if init_state.get("status") != "processing":
@@ -251,6 +369,13 @@ async def get_vision_session_status(session_id: str) -> VisionAnalysisResultResp
     raw_product_name = session_state.get("product_name", "")
     product_name_val: Optional[str] = raw_product_name if raw_product_name else None
 
+    raw_price = session_state.get("price", "")
+    try:
+        price_val: Optional[Union[int, float]] = _parse_optional_price(raw_price)
+    except (TypeError, ValueError):
+        price_val = None
+    currency_val: Optional[str] = session_state.get("currency") or None
+
     try:
         ingredients_list = json.loads(session_state.get("ingredients", "[]"))
     except Exception:
@@ -264,6 +389,8 @@ async def get_vision_session_status(session_id: str) -> VisionAnalysisResultResp
         session_id=session_id,
         status=current_status,
         product_name=product_name_val,
+        price=price_val,
+        currency=currency_val,
         product_category=session_state.get("product_category") or None,
         ingredients=ingredients_list,
     )

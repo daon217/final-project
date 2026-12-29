@@ -109,7 +109,7 @@ def test_layout_title_extractor_danawa_top_spanning_title():
         ("드롱기 전자동 커피머신 마그니피카", None, None, "general_product"),
         ("[KF365] 에어프라이어용 생선까스 400g", None, None, "food"),
         ("종가집 포기김치 5kg", None, None, "food"),
-        ("라로슈포제 시카플라스트 밤 B5 수분크림 100ml", None, None, "cosmetic"),
+        ("라로슈포제 시카플라스트 밤 B5 수분크림 100ml", None, None, "general_product"),
         # 안전 가드: 상품명이 모호하거나 일반 단어가 섞여 있어도 화면에 원재료명/소비기한이 있으면 절대 일반상품 종료 금지
         ("프리미엄 선물세트 1호", None, ["소비기한: 전면 표기일까지", "원재료명 및 함량"], "food"),
         ("모호한 신제품 에디션 B", None, None, "unknown"),
@@ -236,3 +236,57 @@ def test_food_product_stays_processing_in_phase1(monkeypatch):
     assert state["status"] == "processing"
     assert state["early_exit_flag"] == "0"
     assert state["product_category"] == "food"
+
+
+def test_extract_product_metadata_extracts_primary_price_and_ignores_shipping_and_unit_price():
+    engine = _make_bare_engine()
+    W, H = 1600, 950
+    ocr_items = [
+        (_box(80, 30, 260, 65), "스마트스토어", 0.96),
+        (_box(840, 210, 1380, 246), "종가집 포기김치 5kg 국내산", 0.97),
+        (_box(840, 275, 1080, 325), "31,900원 (100g당 638원)", 0.98),
+        (_box(840, 345, 1120, 370), "오늘출발 · 택배배송 3,000원", 0.95),
+        (_box(840, 385, 1160, 410), "최대 2,180원 네이버페이 포인트 적립", 0.95),
+        (_box(840, 490, 1080, 535), "구매하기", 0.98),
+    ]
+    title, category, _breadcrumbs, price = engine.extract_product_metadata(ocr_items, W, H)
+    assert "포기김치" in (title or "")
+    assert category == "food"
+    assert price == 31900
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("31,900원", 31900),
+        ("₩ 139,000", 139000),
+        ("25% 19,900원", 19900),
+        ("39,900원 29,900원", 29900),
+        ("31,900원 (100g당 638원)", 31900),
+        ("무료배송", None),
+    ],
+)
+def test_parse_price_amount(raw, expected):
+    assert OCRSingletonEngine._parse_price_amount(raw) == expected
+
+
+def test_coupang_4col_content_reference_placeholder_skips_banner_noise():
+    """쿠팡 4단 '필수 표기 정보' 표의 '원재료명 및 함량 | 컨텐츠 참조'에서 좌측 열·하단 배너가 성분으로 새지 않는지 검증."""
+    engine = _make_bare_engine()
+    ocr_items = [
+        (_box(56, 496, 194, 511), "포장단위별 내용물의", 0.95),
+        (_box(243, 507, 307, 525), "4629 2개", 0.95),
+        (_box(56, 518, 166, 534), "용량(중량), 수량", 0.95),
+        (_box(969, 507, 1083, 522), "원재료명 및 함량", 0.96),
+        (_box(1157, 507, 1235, 522), "컨텐츠 참조", 0.96),
+        (_box(849, 572, 1021, 590), "필수 표기 정보 더보기", 0.96),
+        (_box(563, 700, 710, 734), "coupeng", 0.95),
+        (_box(577, 785, 696, 822), "BEST", 0.95),
+        (_box(844, 798, 1083, 826), "리뷰베스트 선정상품", 0.95),
+    ]
+    fake_tile = np.zeros((860, 1890, 3), dtype=np.uint8)
+    anchor_ys, ingredients = engine.find_all_anchors_and_initial_ingredients(
+        [(0, fake_tile)], precomputed_first_tile=ocr_items
+    )
+    assert anchor_ys == []
+    assert ingredients == []

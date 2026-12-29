@@ -65,7 +65,7 @@ class Settings(BaseSettings):
     CLAHE_CLIP_LIMIT: float = 2.0
     CLAHE_TILE_GRID_SIZE: tuple = (8, 8)
 
-    # 성분표 탐색을 위한 앵커(Anchor) 키워드 리스트
+    # 성분표 탐색을 위한 앵커(Anchor) 키워드 리스트 (한국어 + 영어)
     ANCHOR_KEYWORDS: List[str] = [
         "원재료명",
         "원재료 및 함량",
@@ -85,6 +85,14 @@ class Settings(BaseSettings):
         "알레르기 물질",
         "알레르기 정보",
         "영양정보",
+        "ingredients",
+        "active ingredients",
+        "inactive ingredients",
+        "other ingredients",
+        "allergens",
+        "allergen information",
+        "nutrition facts",
+        "supplement facts",
     ]
 
 
