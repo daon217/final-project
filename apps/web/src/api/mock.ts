@@ -1,0 +1,209 @@
+// 서버 주소가 생기기 전까지 쓰는 가짜 API. 실제 API와 같은 모양으로 응답한다.
+// 개발용 시나리오: 주소에 ?mock=food|cosmetic|product|medication|ocr_failed|timeout|not_found|empty
+import { ApiError } from './client'
+import type { Accepted, Allergies, Alternative, Analysis, BodyInfo, Domain, RecentItem } from './types'
+import { getToken } from '../lib/storage'
+
+const USERS = 'coolpick.mock.users'
+const ANALYSES = 'coolpick.mock.analyses'
+const RUN_MS = 2500
+
+type MockUser = { password: string; allergies: string[] | null; body: BodyInfo }
+type MockAnalysis = { id: string; owner: string; scenario: string; created: number; allergies: string[] | null }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const read = <T,>(key: string, fallback: T): T => JSON.parse(localStorage.getItem(key) ?? 'null') ?? fallback
+const write = (key: string, value: unknown) => localStorage.setItem(key, JSON.stringify(value))
+const users = () => read<Record<string, MockUser>>(USERS, {})
+const fail = (status: number, code: string, message: string): never => {
+  throw new ApiError(status, code, message, status >= 500, null)
+}
+
+function currentUser(): string | null {
+  const token = getToken()
+  return token?.startsWith('mock-') ? token.slice(5) : null
+}
+
+function requireUser(): string {
+  const id = currentUser()
+  if (!id || !users()[id]) fail(401, 'AUTH_REQUIRED', 'Sign in again.')
+  return id as string
+}
+
+function scenario(): string {
+  return new URLSearchParams(location.search).get('mock') ?? 'food'
+}
+
+export async function submitAnalysis(_image: Blob, onProgress: (r: number) => void): Promise<Accepted> {
+  for (let i = 1; i <= 5; i++) {
+    await sleep(150)
+    onProgress(i / 5)
+  }
+  const uid = currentUser()
+  const owner = uid ?? 'guest'
+  const all = read<Record<string, MockAnalysis>>(ANALYSES, {})
+  const id = `an_${crypto.randomUUID().replace(/-/g, '').slice(0, 22)}`
+  all[id] = { id, owner, scenario: scenario(), created: Date.now(), allergies: uid ? users()[uid]?.allergies ?? null : null }
+  write(ANALYSES, all)
+  return { analysis_id: id, state: 'queued', status_url: `/analyses/${id}` }
+}
+
+const product = (n: number, condition: 'new' | 'used', domain: Domain, url: string | null = 'https://www.amazon.com/dp/B0EXAMPLE'): Alternative => ({
+  product: {
+    product_id: `p_${condition}_${n}`,
+    name: `Product name goes here, up to two lines ${n}`,
+    domain,
+    price: (9.99 + n * 3).toFixed(2),
+    currency: 'USD',
+    condition,
+    availability: n === 4 ? 'out_of_stock' : 'available',
+    url: n === 3 && condition === 'used' ? null : url,
+    image_url: null,
+    price_observed_at: '2026-12-28T08:00:00Z',
+  },
+  reason: 'not shown',
+  allergy: { profile_saved: true, ingredient_status: 'complete', applied: [], unsupported: [], results: [] },
+})
+
+export async function getAnalysis(id: string): Promise<Analysis> {
+  await sleep(120)
+  const a = read<Record<string, MockAnalysis>>(ANALYSES, {})[id]
+  const owner = currentUser() ?? 'guest'
+  if (!a || a.owner !== owner || a.scenario === 'not_found') return fail(404, 'NOT_FOUND', 'Not found.')
+  const base = { analysis_id: id, owner_type: owner === 'guest' ? 'guest' : 'member', created_at: new Date(a.created).toISOString() } as const
+  const none = { product: null, allergy: null, alternatives: [] as [], allergy_excluded: null }
+  if (Date.now() - a.created < RUN_MS) return { ...base, state: 'running', error: null, ...none }
+  if (a.scenario === 'ocr_failed' || a.scenario === 'timeout') {
+    const code = a.scenario === 'ocr_failed' ? 'OCR_FAILED' : 'TIMEOUT'
+    return { ...base, state: 'failed', error: { code, message: 'Analysis failed. Allergens were not checked.', retryable: code === 'TIMEOUT' }, ...none }
+  }
+
+  const domain: Domain = (['food', 'cosmetic', 'product', 'medication'] as const).find((d) => d === a.scenario) ?? 'food'
+  const names: Record<Domain, string> = {
+    food: 'Organic Peanut Bar',
+    cosmetic: 'Daily Moisturizing Lotion',
+    product: 'Wireless Earbuds X2',
+    medication: 'Whey Protein 2 lb',
+    unknown: 'Unknown product',
+  }
+  const ingredients: Partial<Record<Domain, string[]>> = {
+    food: ['Roasted peanuts', 'sugar', 'whole milk powder', 'palm oil', 'soy lecithin', 'salt', 'natural flavor'],
+    cosmetic: ['Water', 'glycerin', 'fragrance (parfum)', 'lanolin', 'cetyl alcohol', 'milk protein', 'phenoxyethanol'],
+  }
+  const applied = a.allergies ?? []
+  const checks = domain === 'food'
+  const hits = new Set(domain === 'food' ? ['milk', 'peanut', 'soybean'] : ['milk'])
+  const results = checks
+    ? applied.map((code) => ({
+        allergen: code,
+        evidence: hits.has(code) ? ('contains' as const) : ('unknown' as const),
+        basis: [],
+        message: '',
+      }))
+    : []
+  const alternatives =
+    a.scenario === 'empty' || domain === 'medication'
+      ? []
+      : [1, 2, 3, 4].map((n) => product(n, 'new', domain)).concat([1, 2, 3].map((n) => product(n, 'used', domain, 'https://www.ebay.com/itm/123')))
+
+  return {
+    ...base,
+    state: 'completed',
+    product: { name: names[domain], domain, ingredients: ingredients[domain] ?? null },
+    allergy: {
+      profile_saved: a.allergies !== null,
+      ingredient_status: checks ? 'complete' : 'not_applicable',
+      applied,
+      unsupported: [],
+      results,
+    },
+    alternatives,
+    allergy_excluded: null,
+    error: null,
+  }
+}
+
+export async function checkLoginId(loginId: string): Promise<{ available: boolean }> {
+  await sleep(300)
+  return { available: !users()[loginId.toLowerCase()] && loginId.toLowerCase() !== 'coolpick' }
+}
+
+export async function signup(loginId: string, password: string): Promise<{ user_id: string }> {
+  await sleep(300)
+  const all = users()
+  const id = loginId.toLowerCase()
+  if (all[id]) fail(409, 'LOGIN_ID_TAKEN', 'This ID is already taken.')
+  all[id] = { password, allergies: null, body: { height_in: null, weight_lb: null, shoe_size_us: null } }
+  write(USERS, all)
+  return { user_id: `m_${id}` }
+}
+
+export async function login(loginId: string, password: string): Promise<{ token: string }> {
+  await sleep(300)
+  const id = loginId.toLowerCase()
+  const u = users()[id]
+  if (!u || u.password !== password) fail(401, 'INVALID_CREDENTIALS', 'Incorrect ID or password.')
+  return { token: `mock-${id}` }
+}
+
+export async function logout(): Promise<void> {
+  await sleep(100)
+}
+
+export async function deleteMe(currentPassword: string): Promise<void> {
+  await sleep(300)
+  const id = requireUser()
+  const all = users()
+  if (all[id].password !== currentPassword) fail(403, 'INVALID_CREDENTIALS', 'Incorrect password.')
+  delete all[id]
+  write(USERS, all)
+}
+
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await sleep(300)
+  const id = requireUser()
+  const all = users()
+  if (all[id].password !== currentPassword) fail(403, 'INVALID_CREDENTIALS', 'Incorrect password.')
+  all[id].password = newPassword
+  write(USERS, all)
+}
+
+export async function getMyAllergies(): Promise<Allergies> {
+  await sleep(150)
+  const u = users()[requireUser()]
+  return { owner_type: 'member', saved: u.allergies !== null, allergies: u.allergies ?? [], unsupported: [], updated_at: null }
+}
+
+export async function putMyAllergies(allergies: string[] | null): Promise<Allergies> {
+  await sleep(200)
+  const id = requireUser()
+  const all = users()
+  all[id].allergies = allergies
+  write(USERS, all)
+  return { owner_type: 'member', saved: allergies !== null, allergies: allergies ?? [], unsupported: [], updated_at: new Date().toISOString() }
+}
+
+export async function getBodyInfo(): Promise<BodyInfo> {
+  await sleep(150)
+  return users()[requireUser()].body
+}
+
+export async function putBodyInfo(body: BodyInfo): Promise<BodyInfo> {
+  await sleep(200)
+  const id = requireUser()
+  const all = users()
+  all[id].body = body
+  write(USERS, all)
+  return body
+}
+
+export async function getRecent(): Promise<RecentItem[]> {
+  await sleep(200)
+  requireUser()
+  const day = (d: number) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 10)
+  return [
+    { analyzed_on: day(0), product: product(1, 'new', 'food').product },
+    { analyzed_on: day(0), product: product(2, 'used', 'product', 'https://www.ebay.com/itm/1').product },
+    { analyzed_on: day(2), product: product(3, 'new', 'cosmetic', 'https://www.target.com/p/1').product },
+  ]
+}

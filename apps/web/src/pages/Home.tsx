@@ -1,0 +1,358 @@
+import { useCallback, useEffect, useRef, useState, type DragEvent } from 'react'
+import { api } from '../api'
+import { ApiError, NETWORK_ERROR } from '../api/client'
+import type { CompletedAnalysis } from '../api/types'
+import { CloseIcon, HistoryIcon, UploadIcon, WarningIcon } from '../components/icons'
+import { Page } from '../components/Layout'
+import { ResultTitle, ResultView } from '../components/Result'
+import { Banner, Dialog } from '../components/ui'
+import { useAuth } from '../lib/auth'
+import { convertImage, formatBytes, UnreadableImageError } from '../lib/image'
+import { navigate } from '../lib/nav'
+import { discardPhoto, hasPhoto, keepPhoto, loadPhoto, takeNotice, takeReanalyze } from '../lib/storage'
+
+const POLL_MS = 1000
+const POLL_LIMIT_MS = 120_000
+const ACCEPT = 'image/jpeg,image/png,image/webp'
+
+type Selected = { name: string; size: number; blob: Blob | null; previewUrl: string | null; error: string | null }
+type Phase =
+  | { kind: 'idle' }
+  | { kind: 'uploading'; progress: number }
+  | { kind: 'analyzing' }
+  | { kind: 'result'; analysis: CompletedAnalysis }
+  | { kind: 'not_found' }
+type Failure = { title: string; message: string; retryAfter?: number }
+
+export function Home({ resultId }: { resultId: string | null }) {
+  const { loginId, handleAuthError } = useAuth()
+  const [selected, setSelected] = useState<Selected | null>(null)
+  const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
+  const [failure, setFailure] = useState<Failure | null>(null)
+  const [cooldownUntil, setCooldownUntil] = useState(0)
+  const [now, setNow] = useState(Date.now())
+  const [notice, setNotice] = useState<string | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const pollToken = useRef(0)
+  const currentId = useRef<string | null>(null)
+
+  // 사진 미리보기 URL 정리
+  useEffect(() => () => {
+    if (selected?.previewUrl) URL.revokeObjectURL(selected.previewUrl)
+  }, [selected?.previewUrl])
+
+  // 429 남은 시간 표시용
+  useEffect(() => {
+    if (cooldownUntil <= Date.now()) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [cooldownUntil])
+  const cooldown = Math.max(0, Math.ceil((cooldownUntil - now) / 1000))
+
+  // 홈에 한 번 띄우는 안내
+  useEffect(() => {
+    if (takeNotice() === 'session_expired') setNotice('Your session expired. Please sign in again.')
+  }, [])
+
+  const reset = useCallback(() => {
+    pollToken.current++
+    currentId.current = null
+    setSelected(null)
+    setPhase({ kind: 'idle' })
+  }, [])
+
+  const fail = useCallback((f: Failure) => {
+    pollToken.current++
+    discardPhoto() // 실패하면 사진은 바로 삭제
+    setFailure(f)
+  }, [])
+
+  const errorToFailure = (err: unknown): Failure => {
+    if (err instanceof ApiError) {
+      if (err.status === 429) {
+        const s = err.retryAfter ?? 30
+        return { title: 'Too many requests', message: `Allergens were not checked.\nTry again in ${s}s.`, retryAfter: s }
+      }
+      if (err.code === NETWORK_ERROR) return { title: "You're offline", message: 'Allergens were not checked.\nCheck your connection and upload the photo again.' }
+      if (err.code === 'OCR_FAILED') return { title: "We couldn't read this photo", message: 'Allergens were not checked.\nTry a clearer, well-lit photo of the product.' }
+    }
+    return { title: "We couldn't analyze this photo", message: 'Allergens were not checked.\nPlease upload the photo again.' }
+  }
+
+  // 결과 확인: 1초마다, 최대 120초
+  const poll = useCallback(
+    async (id: string) => {
+      const token = ++pollToken.current
+      currentId.current = id
+      setPhase({ kind: 'analyzing' })
+      const started = Date.now()
+      while (token === pollToken.current) {
+        try {
+          const a = await api.getAnalysis(id)
+          if (token !== pollToken.current) return
+          if (a.state === 'completed') {
+            if (loginId) discardPhoto() // 회원은 완료되면 바로 삭제, 비회원은 로그인 후 재분석을 위해 보관
+            setPhase({ kind: 'result', analysis: a })
+            return
+          }
+          if (a.state === 'failed') {
+            fail(errorToFailure(new ApiError(200, a.error.code, a.error.message, a.error.retryable, null)))
+            return
+          }
+        } catch (err) {
+          if (token !== pollToken.current) return
+          if (handleAuthError(err)) return
+          if (err instanceof ApiError && err.status === 404) {
+            setPhase({ kind: 'not_found' })
+            return
+          }
+          fail(errorToFailure(err))
+          return
+        }
+        if (Date.now() - started > POLL_LIMIT_MS) {
+          fail({ title: 'This is taking too long', message: 'Allergens were not checked.\nPlease upload the photo again.' })
+          return
+        }
+        await new Promise((r) => setTimeout(r, POLL_MS))
+      }
+    },
+    [fail, handleAuthError, loginId],
+  )
+
+  const submitBlob = useCallback(
+    async (blob: Blob, replace: boolean) => {
+      setPhase({ kind: 'uploading', progress: 0 })
+      await keepPhoto(blob)
+      try {
+        const accepted = await api.submitAnalysis(blob, (p) => setPhase({ kind: 'uploading', progress: p }))
+        // 접수 직후 주소에 결과 번호를 붙여 분석 중 새로고침에도 이어서 기다린다
+        navigate({ result: accepted.analysis_id }, { replace })
+        void poll(accepted.analysis_id)
+      } catch (err) {
+        if (handleAuthError(err)) return
+        const f = errorToFailure(err)
+        if (f.retryAfter) setCooldownUntil(Date.now() + f.retryAfter * 1000)
+        fail(f)
+      }
+    },
+    [fail, handleAuthError, poll],
+  )
+
+  // 주소의 result가 바뀌면(새로고침·뒤로 가기·앞으로 가기) 그에 맞춰 화면을 맞춘다
+  useEffect(() => {
+    if (!resultId) {
+      if (currentId.current || phase.kind === 'result' || phase.kind === 'not_found' || phase.kind === 'analyzing') reset()
+      return
+    }
+    if (resultId === currentId.current) return
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(resultId)) {
+      currentId.current = resultId
+      setPhase({ kind: 'not_found' })
+      return
+    }
+    void poll(resultId)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resultId])
+
+  // 비회원 결과에서 로그인했으면 보관한 사진으로 다시 분석
+  useEffect(() => {
+    if (!loginId || !takeReanalyze()) return
+    void (async () => {
+      const blob = hasPhoto() ? await loadPhoto() : null
+      if (!blob) {
+        reset()
+        navigate({ view: 'home' }, { replace: true })
+        setNotice('Upload the photo again to see allergy checks.')
+        return
+      }
+      setSelected({ name: 'photo.jpg', size: blob.size, blob, previewUrl: URL.createObjectURL(blob), error: null })
+      void submitBlob(blob, true) // 이전(비회원) 결과로 돌아가지 않도록 주소를 덮어씀
+    })()
+  }, [loginId, reset, submitBlob])
+
+  async function choose(file: File | undefined) {
+    if (!file) return
+    discardPhoto() // 새 사진을 고르면 이전 보관 사진 삭제
+    setNotice(null)
+    setSelected({ name: file.name, size: file.size, blob: null, previewUrl: null, error: null })
+    try {
+      const blob = await convertImage(file)
+      setSelected({ name: file.name, size: file.size, blob, previewUrl: URL.createObjectURL(blob), error: null })
+    } catch (err) {
+      const msg = err instanceof UnreadableImageError ? "This file can't be opened. Please choose a JPG, PNG, or WebP image." : "This file can't be opened."
+      setSelected({ name: file.name, size: file.size, blob: null, previewUrl: null, error: msg })
+    }
+  }
+
+  function onDrop(e: DragEvent) {
+    e.preventDefault()
+    setDragging(false)
+    void choose(e.dataTransfer.files[0])
+  }
+
+  function newUpload() {
+    discardPhoto()
+    reset()
+    navigate({ view: 'home' })
+  }
+
+  function closeFailure() {
+    const wasRateLimited = failure?.retryAfter
+    setFailure(null)
+    reset()
+    if (resultId) navigate({ view: 'home' }, { replace: true })
+    if (!wasRateLimited) setCooldownUntil(0)
+  }
+
+  const busy = phase.kind === 'uploading' || phase.kind === 'analyzing'
+  const converting = selected !== null && !selected.blob && !selected.error
+  const canSubmit = !!selected?.blob && !busy && cooldown === 0
+
+  // ---- 결과 / 분석 중 / 결과 없음 ----
+  if (phase.kind === 'analyzing' || phase.kind === 'result' || phase.kind === 'not_found') {
+    return (
+      <Page width="wide">
+        <ResultTitle onNewUpload={newUpload} />
+        {phase.kind === 'analyzing' && (
+          <div className="analyzing" role="status" aria-live="polite">
+            <div className="card card--tint analyzing__box">
+              <span className="spinner" aria-hidden="true" />
+              <p>Analyzing ingredients…</p>
+            </div>
+            <div className="skeletons" aria-hidden="true">
+              <div className="skeleton" />
+              <div className="skeleton" />
+              <div className="skeleton" />
+            </div>
+          </div>
+        )}
+        {phase.kind === 'not_found' && (
+          <div className="center-notice center-notice--spaced">
+            <WarningIcon size={44} />
+            <h2>Result not found</h2>
+            <p>This result isn't available. Please upload a new photo.</p>
+          </div>
+        )}
+        {phase.kind === 'result' && (
+          <ResultView
+            analysis={phase.analysis}
+            photoUrl={selected?.previewUrl ?? null}
+            isGuest={!loginId}
+            onSignIn={() => {
+              // 로그인 후 뒤로 가기로 볼 수 없는 비회원 결과에 돌아가지 않도록 현재 기록을 홈으로 바꿔 둔다
+              navigate({ view: 'home' }, { replace: true })
+              navigate({ view: 'signin', next: 'reanalyze' })
+            }}
+          />
+        )}
+        {failure && <FailureDialog failure={failure} onClose={closeFailure} />}
+      </Page>
+    )
+  }
+
+  // ---- 메인(업로드) ----
+  return (
+    <Page width="narrow">
+      <div className="home">
+        {notice && <Banner kind="info">{notice}</Banner>}
+
+        {!selected ? (
+          <div
+            className={`dropzone${dragging ? ' is-dragging' : ''}`}
+            onDragOver={(e) => {
+              e.preventDefault()
+              setDragging(true)
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={onDrop}
+          >
+            <UploadIcon />
+            <p className="dropzone__title">
+              <span className="mobile-only">Tap to take or choose a photo</span>
+              <span className="desktop-only">Select your file or drag and drop</span>
+            </p>
+            <p className="dropzone__hint">JPG, PNG, WEBP accepted · 1 photo</p>
+            <button type="button" className="btn btn--outline btn--sm" onClick={() => inputRef.current?.click()}>
+              Browse
+            </button>
+          </div>
+        ) : (
+          <div className={`dropzone dropzone--selected${selected.error ? ' is-error' : ''}`}>
+            <div className="file-row">
+              {selected.previewUrl ? <img className="thumb" src={selected.previewUrl} alt="" /> : <div className="thumb" aria-hidden="true" />}
+              <div className="file-row__info">
+                <p className="file-row__name">{selected.name}</p>
+                <p className="file-row__size">{formatBytes(selected.size)}</p>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Remove photo"
+                disabled={phase.kind === 'uploading'}
+                onClick={() => {
+                  discardPhoto()
+                  setSelected(null)
+                }}
+              >
+                <CloseIcon />
+              </button>
+            </div>
+            {phase.kind === 'uploading' && (
+              <div className="progress">
+                <div className="progress__label">
+                  <span>Uploading…</span>
+                  <span>{Math.round(phase.progress * 100)}%</span>
+                </div>
+                <div className="progress__track" role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(phase.progress * 100)}>
+                  <div className="progress__fill" style={{ width: `${phase.progress * 100}%` }} />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        {selected?.error && (
+          <p className="field__msg field__msg--error" role="alert">
+            {selected.error}
+          </p>
+        )}
+        <input
+          ref={inputRef}
+          type="file"
+          accept={ACCEPT}
+          hidden
+          onChange={(e) => {
+            void choose(e.target.files?.[0])
+            e.target.value = ''
+          }}
+        />
+
+        <button type="button" className="btn btn--primary btn--block" disabled={!canSubmit} onClick={() => selected?.blob && void submitBlob(selected.blob, false)}>
+          {phase.kind === 'uploading' ? 'Uploading…' : converting ? 'Preparing photo…' : cooldown > 0 ? `Try again in ${cooldown}s` : 'Submit'}
+        </button>
+        <button type="button" className="btn btn--outline btn--block" disabled={busy} onClick={() => navigate(loginId ? { view: 'recent' } : { view: 'signin', next: 'recent' })}>
+          <HistoryIcon /> Recent recommendations
+        </button>
+      </div>
+      {failure && <FailureDialog failure={failure} onClose={closeFailure} />}
+    </Page>
+  )
+}
+
+function FailureDialog({ failure, onClose }: { failure: Failure; onClose: () => void }) {
+  return (
+    <Dialog
+      title={failure.title}
+      icon={<WarningIcon size={40} className="danger" />}
+      actions={
+        <button type="button" className="btn btn--primary btn--block" onClick={onClose}>
+          Upload again
+        </button>
+      }
+    >
+      {failure.message.split('\n').map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </Dialog>
+  )
+}
