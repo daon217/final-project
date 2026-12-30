@@ -3,9 +3,9 @@ import { API_BASE, request, upload } from './client'
 import * as mock from './mock'
 import type { Accepted, Allergies, Analysis, BodyInfo, RecentItem } from './types'
 
-export const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true' || !API_BASE
+export const USE_MOCK = import.meta.env.DEV && (import.meta.env.VITE_USE_MOCK === 'true' || !API_BASE)
 
-export const CONSENT_VERSION = '2026-12-28'
+export const CONSENT_VERSION = '2026-12-30'
 
 const real = {
   submitAnalysis(image: Blob, onProgress: (r: number) => void) {

@@ -7,7 +7,7 @@ import { Page } from '../components/Layout'
 import { ResultTitle, ResultView } from '../components/Result'
 import { Banner, Dialog } from '../components/ui'
 import { useAuth } from '../lib/auth'
-import { convertImage, formatBytes, UnreadableImageError } from '../lib/image'
+import { ACCEPTED_TYPES, convertImage, formatBytes, MAX_ORIGINAL_BYTES, TooLargeImageError } from '../lib/image'
 import { navigate } from '../lib/nav'
 import { discardPhoto, hasPhoto, keepPhoto, loadPhoto, takeNotice, takeReanalyze } from '../lib/storage'
 
@@ -75,6 +75,7 @@ export function Home({ resultId }: { resultId: string | null }) {
         return { title: 'Too many requests', message: `Allergens were not checked.\nTry again in ${s}s.`, retryAfter: s }
       }
       if (err.code === NETWORK_ERROR) return { title: "You're offline", message: 'Allergens were not checked.\nCheck your connection and upload the photo again.' }
+      if (err.status === 413) return { title: 'This photo is too large', message: 'Allergens were not checked.\nTry a smaller photo or crop it to the label.' }
       if (err.code === 'OCR_FAILED') return { title: "We couldn't read this photo", message: 'Allergens were not checked.\nTry a clearer, well-lit photo of the product.' }
     }
     return { title: "We couldn't analyze this photo", message: 'Allergens were not checked.\nPlease upload the photo again.' }
@@ -104,6 +105,7 @@ export function Home({ resultId }: { resultId: string | null }) {
           if (token !== pollToken.current) return
           if (handleAuthError(err)) return
           if (err instanceof ApiError && err.status === 404) {
+            discardPhoto() // 결과가 없으면 다시 분석할 수 없으므로 사진도 지운다
             setPhase({ kind: 'not_found' })
             return
           }
@@ -142,11 +144,15 @@ export function Home({ resultId }: { resultId: string | null }) {
   // 주소의 result가 바뀌면(새로고침·뒤로 가기·앞으로 가기) 그에 맞춰 화면을 맞춘다
   useEffect(() => {
     if (!resultId) {
-      if (currentId.current || phase.kind === 'result' || phase.kind === 'not_found' || phase.kind === 'analyzing') reset()
+      if (currentId.current || phase.kind === 'result' || phase.kind === 'not_found' || phase.kind === 'analyzing') {
+        discardPhoto() // 결과에서 나가면(뒤로 가기·로고) 비회원이 보관한 사진도 지운다
+        reset()
+      }
       return
     }
     if (resultId === currentId.current) return
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(resultId)) {
+      discardPhoto()
       currentId.current = resultId
       setPhase({ kind: 'not_found' })
       return
@@ -175,12 +181,25 @@ export function Home({ resultId }: { resultId: string | null }) {
     if (!file) return
     discardPhoto() // 새 사진을 고르면 이전 보관 사진 삭제
     setNotice(null)
+    // 변환 전에 형식과 크기를 먼저 확인한다
+    const precheck = !ACCEPTED_TYPES.includes(file.type)
+      ? 'Please choose a JPG, PNG, or WebP image.'
+      : file.size > MAX_ORIGINAL_BYTES
+        ? `This file is too large. Please choose a photo under ${formatBytes(MAX_ORIGINAL_BYTES)}.`
+        : null
+    if (precheck) {
+      setSelected({ name: file.name, size: file.size, blob: null, previewUrl: null, error: precheck })
+      return
+    }
     setSelected({ name: file.name, size: file.size, blob: null, previewUrl: null, error: null })
     try {
       const blob = await convertImage(file)
       setSelected({ name: file.name, size: file.size, blob, previewUrl: URL.createObjectURL(blob), error: null })
     } catch (err) {
-      const msg = err instanceof UnreadableImageError ? "This file can't be opened. Please choose a JPG, PNG, or WebP image." : "This file can't be opened."
+      const msg =
+        err instanceof TooLargeImageError
+          ? 'This photo is too large. Try a smaller photo or crop it to the label.'
+          : "This file can't be opened. Please choose a JPG, PNG, or WebP image."
       setSelected({ name: file.name, size: file.size, blob: null, previewUrl: null, error: msg })
     }
   }

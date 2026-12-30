@@ -16,4 +16,8 @@ export function writeConsent(loginId: string, state: Exclude<ConsentState, 'none
   localStorage.setItem(key(loginId), state)
 }
 
-export const SENSITIVE_CONSENT_SUMMARY = 'Use my allergy and body info to personalize recommendations'
+export function clearConsent(loginId: string) {
+  localStorage.removeItem(key(loginId))
+}
+
+export const SENSITIVE_CONSENT_SUMMARY = 'Save my allergy and body info, and use my allergies to check products and choose recommendations'

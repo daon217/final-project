@@ -6,6 +6,12 @@ const MAX_BYTES = 2 * 1024 * 1024
 const QUALITIES = [0.8, 0.7, 0.6, 0.5]
 
 export class UnreadableImageError extends Error {}
+export class TooLargeImageError extends Error {}
+
+// 고르기 전에 확인: 형식은 JPG·PNG·WebP, 원본은 25MB까지(브라우저 메모리 보호)
+export const ACCEPTED_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+export const MAX_ORIGINAL_BYTES = 25 * 1024 * 1024
+export const UPLOAD_LIMIT_BYTES = MAX_BYTES
 
 export async function convertImage(file: File): Promise<Blob> {
   let bitmap: ImageBitmap
@@ -33,7 +39,7 @@ export async function convertImage(file: File): Promise<Blob> {
     if (blob && blob.size <= MAX_BYTES) return blob
   }
   if (!blob) throw new UnreadableImageError("This file can't be opened.")
-  return blob
+  throw new TooLargeImageError('This photo is too large.') // 가장 낮은 화질로도 2MB를 넘음
 }
 
 export function formatBytes(bytes: number): string {

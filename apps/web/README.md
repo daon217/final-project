@@ -9,15 +9,19 @@ cd apps/web
 npm install
 npm run dev        # http://localhost:5173
 npm run typecheck
-npm run build
+npm run build          # 검사용 빌드(CI). 주소 없이도 통과하지만 가짜 API는 들어가지 않음
+npm run build:deploy   # 배포용 빌드. VITE_API_BASE_URL이 없으면 멈춤
 ```
 
 ## 환경변수 (`.env.example` 참고)
 
 | 이름 | 설명 |
 |---|---|
-| `VITE_API_BASE_URL` | 백엔드 주소. **비워 두면 가짜 API(mock)로 동작** |
-| `VITE_USE_MOCK` | `true`면 주소가 있어도 가짜 API 사용 |
+| `VITE_API_BASE_URL` | 백엔드 주소. `https://…` 또는 같은 서버 경로(`/api`). 개발(`npm run dev`)에서 비워 두면 가짜 API(mock)로 동작 |
+| `VITE_USE_MOCK` | 개발에서 `true`면 주소가 있어도 가짜 API 사용. 켜 둔 채 빌드하면 멈춤 |
+
+가짜 API는 개발 모드에서만 쓰입니다. 빌드 파일에는 들어가지 않으므로 가짜 알레르기 결과가 배포될 수 없습니다.
+배포 주소는 `.env.deploy.local`에 `VITE_API_BASE_URL=/api`처럼 넣고 `npm run build:deploy`로 빌드합니다.
 
 토큰 등 비밀값은 넣지 않습니다(사진 인식 서버를 앱이 직접 부르지 않음).
 

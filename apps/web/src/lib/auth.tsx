@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api } from '../api'
 import { ApiError } from '../api/client'
-import { clearSession, discardPhoto, getLoginId, getToken, setNotice, setSession } from './storage'
+import { clearSession, discardPhoto, getLoginId, getToken, setNotice, setSession, TOKEN } from './storage'
 import { navigate } from './nav'
 
 type Auth = {
@@ -37,8 +37,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 서버 로그아웃이 실패해도 기기에서는 지운다
     }
     forget()
-    navigate({ view: 'home' })
+    location.replace('/') // 새로 불러와서 고른 사진과 진행 중인 업로드까지 비운다
   }, [forget])
+
+  // 다른 탭에서 로그인·로그아웃하면 이 탭도 새로 불러온다(앞 사람 정보로 저장하는 것을 막음)
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== TOKEN && e.key !== null) return
+      discardPhoto()
+      location.replace('/')
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   const handleAuthError = useCallback(
     (err: unknown) => {

@@ -40,10 +40,10 @@ Please only photograph the product. Do not include people, IDs, payment cards, o
 
 - **Technical data.** This includes your IP address, browser type, and request times. We use it to deliver the Service, limit abuse (for example, too many requests), and keep the Service secure.
 - **Data stored in your browser.** We store a few items in your browser's local storage and session storage. These are not advertising cookies.
-  - a random guest ID, so guests can see their own results;
+  - a random guest ID, so guests can see their own results. It is kept only in the current tab and removed when you close it;
   - your sign-in token and login ID, while you are signed in;
   - your choice about health data consent;
-  - the photo you are analyzing. This is kept only in the current tab, so we can run the analysis again after you sign in, and is removed when you finish, start a new upload, sign out, or close the tab.
+  - the photo you are analyzing, kept only in the current tab. If you are signed in, it is removed when the analysis finishes. If you are a guest, it stays after the analysis so we can run it again with your allergies if you sign in from the result. It is removed when the analysis fails, you start a new upload, leave the result, sign out, or close the tab.
 
 We do not use third-party advertising, social media trackers, or analytics tools.
 

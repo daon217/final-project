@@ -1,7 +1,7 @@
-// 브라우저 저장소. 토큰·로그인 아이디·게스트 키는 localStorage,
-// 재분석용 사진은 sessionStorage(탭을 닫으면 자동 삭제).
+// 브라우저 저장소. 토큰·로그인 아이디는 localStorage,
+// 게스트 키와 재분석용 사진은 sessionStorage(탭을 닫으면 자동 삭제, 같은 컴퓨터의 다음 사람에게 남지 않음).
 
-const TOKEN = 'coolpick.token'
+export const TOKEN = 'coolpick.token'
 const LOGIN_ID = 'coolpick.login_id'
 const GUEST_KEY = 'coolpick.guest_key'
 const PHOTO = 'coolpick.pending_photo'
@@ -26,10 +26,10 @@ export function clearSession() {
 }
 
 export function getGuestKey(): string {
-  let key = localStorage.getItem(GUEST_KEY)
+  let key = sessionStorage.getItem(GUEST_KEY)
   if (!key) {
     key = crypto.randomUUID()
-    localStorage.setItem(GUEST_KEY, key)
+    sessionStorage.setItem(GUEST_KEY, key)
   }
   return key
 }
@@ -90,6 +90,7 @@ export function hasPhoto(): boolean {
 export function discardPhoto() {
   memoryPhoto = null
   sessionStorage.removeItem(PHOTO)
+  sessionStorage.removeItem(REANALYZE)
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {

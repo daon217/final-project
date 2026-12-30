@@ -47,13 +47,14 @@ export function ResultView({
   const warned = allergy.results.some((r) => isWarning(r.evidence))
   // 일반 상품은 경고가 있을 때만, 식품·종류 모름·약은 항상 알레르기 칸을 보여 준다
   // (식품을 알아보지 못해 unknown이 와도 서버가 보낸 경고를 숨기지 않기 위함)
-  const showAllergy = product.domain !== 'product' || medicine || warned
+  const showAllergy = allergy.ingredient_status !== 'not_applicable' || product.domain !== 'product' || medicine || warned
   const [medicineSeen, setMedicineSeen] = useState<string | null>(null)
 
   return (
     <div className="result">
       <ProductInfo analysis={analysis} photoUrl={photoUrl} showIngredients={showAllergy} />
 
+      {!showAllergy && <p className="small-note">Allergens were not checked for this product.</p>}
       {showAllergy && (
         <>
           <AllergyBox analysis={analysis} isGuest={isGuest} onSignIn={onSignIn} />
@@ -147,13 +148,26 @@ function AllergyBox({ analysis, isGuest, onSignIn }: { analysis: CompletedAnalys
     )
   }
   // "없음"으로 저장한 회원은 확인할 알레르기가 없으므로 칸을 숨긴다
-  if (allergy.applied.length === 0) return null
+  if (allergy.applied.length === 0 && allergy.unsupported.length === 0) {
+    return (
+      <section className="card" aria-label="Allergy check">
+        <div className="note note--muted note--stack">
+          <p className="strong">You have no saved allergies, so allergens were not checked.</p>
+          <button type="button" className="btn btn--primary btn--sm" onClick={() => navigate({ view: 'mypage-allergies' })}>
+            Set allergies
+          </button>
+        </div>
+      </section>
+    )
+  }
 
   // 포함 + 포함 가능성은 한 그룹으로 합친다
   const found = allergy.results.filter((r) => isWarning(r.evidence)).map((r) => r.allergen)
-  const unknown = allergy.results.filter((r) => r.evidence === 'unknown').map((r) => r.allergen)
-  const notChecked = allergy.unsupported.filter((c) => !unknown.includes(c))
-  const notDetected = allergy.results.filter((r) => r.evidence === 'not_detected').map((r) => r.allergen)
+  const notDetected = allergy.results.filter((r) => r.evidence === 'not_detected' && !found.includes(r.allergen)).map((r) => r.allergen)
+  // 위 둘이 아니면 모두 "확인 못 함"(모르는 값, 빠진 결과 포함)
+  const unknown = [...new Set([...allergy.applied, ...allergy.unsupported, ...allergy.results.map((r) => r.allergen)])].filter(
+    (c) => !found.includes(c) && !notDetected.includes(c),
+  )
   const list = (codes: string[]) => codes.map(allergenLabel).join(', ')
   const notice =
     allergy.ingredient_status === 'not_found'
@@ -173,11 +187,11 @@ function AllergyBox({ analysis, isGuest, onSignIn }: { analysis: CompletedAnalys
           </span>
         </p>
       )}
-      {unknown.length + notChecked.length > 0 && (
+      {unknown.length > 0 && (
         <p className="allergy__row allergy__row--muted">
           <QuestionIcon />
           <span>
-            <strong>Couldn't confirm:</strong> {list([...unknown, ...notChecked])}
+            <strong>Couldn't confirm:</strong> {list(unknown)}
           </span>
         </p>
       )}
@@ -229,10 +243,11 @@ function RecSection({ title, items }: { title: string; items: AlternativeProduct
 
 export function RecCard({ product }: { product: AlternativeProduct }) {
   const url = safeUrl(product.url)
+  const image = safeUrl(product.image_url)
   const seller = sellerOf(product)
   const body = (
     <>
-      {product.image_url ? <img className="rec-card__img" src={product.image_url} alt="" loading="lazy" /> : <div className="rec-card__img" aria-hidden="true" />}
+      {image ? <img className="rec-card__img" src={image} alt="" loading="lazy" referrerPolicy="no-referrer" /> : <div className="rec-card__img" aria-hidden="true" />}
       <div className="rec-card__text">
         <p className="rec-card__name">{product.name}</p>
         <p className="rec-card__price">{formatPrice(product.price)}</p>

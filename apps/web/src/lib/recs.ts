@@ -55,12 +55,12 @@ export function formatPrice(price: string): string {
   return Number.isFinite(n) ? `$${n.toFixed(2)}` : `$${price}`
 }
 
-// http(s) 링크만 연다
+// https 링크만 연다
 export function safeUrl(url: string | null): string | null {
   if (!url) return null
   try {
     const u = new URL(url)
-    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null
+    return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : null
   } catch {
     return null
   }

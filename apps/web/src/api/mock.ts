@@ -91,9 +91,8 @@ export async function getAnalysis(id: string): Promise<Analysis> {
   const { domain, medicine } = spec
   const applied = a.allergies ?? []
   const hits = new Set(spec.hits)
-  // 일반 상품은 경고할 것만, 나머지는 저장한 알레르기마다 결과가 하나씩 온다
+  // 저장한 알레르기마다 결과가 하나씩 온다
   const results = applied
-    .filter((code) => domain !== 'product' || hits.has(code))
     .map((code) => ({
       allergen: code,
       evidence: hits.has(code) ? ('contains' as const) : spec.status === 'complete' ? ('not_detected' as const) : ('unknown' as const),

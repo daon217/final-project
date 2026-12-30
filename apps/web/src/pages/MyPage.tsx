@@ -6,7 +6,7 @@ import { BackLink, Page } from '../components/Layout'
 import { Banner, Checkbox, ChipGroup, Dialog, Field } from '../components/ui'
 import { FOOD_ALLERGENS } from '../lib/allergens'
 import { useAuth } from '../lib/auth'
-import { readConsent, SENSITIVE_CONSENT_SUMMARY, writeConsent, type ConsentState } from '../lib/consent'
+import { clearConsent, readConsent, SENSITIVE_CONSENT_SUMMARY, writeConsent, type ConsentState } from '../lib/consent'
 import { navigate, type View } from '../lib/nav'
 import { BodyFields } from './Auth'
 import { bodyErrors, hasBodyErrors, MISMATCH_ERROR, PASSWORD_ERROR, validPassword, type BodyErrors } from '../lib/validation'
@@ -337,7 +337,7 @@ export function ChangePassword() {
 
 // ---------------- 회원 탈퇴 ----------------
 export function DeleteAccount() {
-  const { forget, handleAuthError } = useAuth()
+  const { loginId, forget, handleAuthError } = useAuth()
   const [password, setPassword] = useState('')
   const [agree, setAgree] = useState(false)
   const [pwError, setPwError] = useState<string | null>(null)
@@ -352,6 +352,7 @@ export function DeleteAccount() {
     setError(null)
     try {
       await api.deleteMe(password)
+      if (loginId) clearConsent(loginId)
       forget()
       navigate({ view: 'home' }, { replace: true })
     } catch (err) {
