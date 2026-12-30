@@ -80,7 +80,7 @@ You can stop using the Service and delete your account at any time. We may suspe
 
 ## 12. Governing law and disputes
 
-These Terms are governed by the laws of the State of Delaware, except its conflict-of-law rules. Any dispute will be brought only in the state or federal courts in New Castle County, Delaware, and you and we agree to that jurisdiction. If you are a consumer, this does not take away any rights you have under the laws of the place where you live.
+These Terms are governed by the laws of the State of New York, except its conflict-of-law rules. Any dispute will be brought only in the state or federal courts in New York County, New York, and you and we agree to that jurisdiction. If you are a consumer, this does not take away any rights you have under the laws of the place where you live.
 
 ## 13. Other terms
 
