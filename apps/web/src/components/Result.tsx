@@ -1,19 +1,22 @@
-import type { AlternativeProduct, CompletedAnalysis, Domain } from '../api/types'
+import { useState } from 'react'
+import type { AlternativeProduct, CompletedAnalysis, Domain, Evidence } from '../api/types'
 import { allergenLabel } from '../lib/allergens'
+import { navigate } from '../lib/nav'
 import { formatPrice, safeUrl, sellerOf, splitRecommendations } from '../lib/recs'
 import { ExternalIcon, InfoIcon, InfoOutlineIcon, LockIcon, QuestionIcon, WarningIcon } from './icons'
 import { MEDICAL_DISCLAIMER } from './Layout'
+import { Dialog } from './ui'
 
 export const REFERENCE_ONLY = 'Results are for reference only and may be incomplete or inaccurate. Always check the product label.'
 const PRICE_NOTE = 'Prices may have changed. Check the retailer for the current price.'
 
 const DOMAIN_LABEL: Record<Domain, string> = {
   food: 'Food',
-  cosmetic: 'General product', // api에서 product로 바뀌어 실제로는 쓰이지 않음
   product: 'General product',
-  medication: 'Medication / Supplement',
-  unknown: 'General product',
+  unknown: 'Product',
 }
+
+export const MEDICINE_NOTICE = "This looks like a medicine. CoolPick doesn't suggest alternatives for medicines. Please ask a pharmacist or doctor."
 
 export function ResultTitle({ onNewUpload }: { onNewUpload: () => void }) {
   return (
@@ -26,6 +29,8 @@ export function ResultTitle({ onNewUpload }: { onNewUpload: () => void }) {
   )
 }
 
+const isWarning = (e: Evidence) => e === 'contains' || e === 'may_contain'
+
 export function ResultView({
   analysis,
   photoUrl,
@@ -37,68 +42,74 @@ export function ResultView({
   isGuest: boolean
   onSignIn: () => void
 }) {
-  const domain = analysis.product.domain
-  const checksAllergy = domain === 'food' // 알레르기·성분은 식품만
+  const { product, allergy } = analysis
+  const medicine = product.medicine
+  const warned = allergy.results.some((r) => isWarning(r.evidence))
+  // 일반 상품은 경고가 있을 때만, 식품·종류 모름·약은 항상 알레르기 칸을 보여 준다
+  // (식품을 알아보지 못해 unknown이 와도 서버가 보낸 경고를 숨기지 않기 위함)
+  const showAllergy = product.domain !== 'product' || medicine || warned
+  const [medicineSeen, setMedicineSeen] = useState<string | null>(null)
 
   return (
     <div className="result">
-      <ProductInfo analysis={analysis} photoUrl={photoUrl} />
+      <ProductInfo analysis={analysis} photoUrl={photoUrl} showIngredients={showAllergy} />
 
-      {domain === 'medication' ? (
+      {showAllergy && (
         <>
-          <div className="card">
-            <div className="note note--info">
-              <InfoIcon size={20} />
-              <span>We can't recommend medications or supplements. Please consult a pharmacist or doctor.</span>
-            </div>
-          </div>
-          <div className="center-notice">
-            <WarningIcon size={44} />
-            <p>{MEDICAL_DISCLAIMER}</p>
-          </div>
+          <AllergyBox analysis={analysis} isGuest={isGuest} onSignIn={onSignIn} />
+          <p className="small-note">{REFERENCE_ONLY}</p>
+          <p className="small-note">{MEDICAL_DISCLAIMER}</p>
         </>
+      )}
+
+      {medicine ? (
+        // 약이면 추천이 항상 비어 있다. "추천 없음" 대신 약이라서 추천하지 않는다고 알린다
+        <div className="card">
+          <div className="note note--info">
+            <InfoIcon size={20} />
+            <span>{MEDICINE_NOTICE}</span>
+          </div>
+        </div>
       ) : (
-        <>
-          {checksAllergy && (
-            <>
-              <AllergyBox analysis={analysis} isGuest={isGuest} onSignIn={onSignIn} />
-              <p className="small-note">{REFERENCE_ONLY}</p>
-              <p className="small-note">{MEDICAL_DISCLAIMER}</p>
-            </>
-          )}
-          <Recommendations analysis={analysis} />
-        </>
+        <Recommendations analysis={analysis} />
+      )}
+
+      {medicine && medicineSeen !== analysis.analysis_id && (
+        <Dialog
+          title="This looks like a medicine"
+          icon={<WarningIcon size={40} className="danger" />}
+          actions={
+            <button type="button" className="btn btn--primary btn--block" onClick={() => setMedicineSeen(analysis.analysis_id)}>
+              OK
+            </button>
+          }
+        >
+          <p>CoolPick doesn't suggest alternatives for medicines. Please ask a pharmacist or doctor.</p>
+          {warned && <p className="strong">Check the allergy results on this page.</p>}
+        </Dialog>
       )}
     </div>
   )
 }
 
-function ProductInfo({ analysis, photoUrl }: { analysis: CompletedAnalysis; photoUrl: string | null }) {
+function ProductInfo({ analysis, photoUrl, showIngredients }: { analysis: CompletedAnalysis; photoUrl: string | null; showIngredients: boolean }) {
   const { product, allergy } = analysis
-  const showIngredients = product.domain === 'food'
   const status = allergy.ingredient_status
-  const ingredients = product.ingredients ?? []
+  // 성분 목록 자체는 응답에 없다. 성분표를 못 찾았거나 읽지 못했을 때만 알린다
+  const message = status === 'not_found' ? 'No ingredient list found.' : status === 'error' ? "Couldn't read the ingredients." : null
   return (
     <section className="card card--tint product-info" aria-label="Recognized product">
       <div className="product-info__head">
         {photoUrl ? <img className="thumb" src={photoUrl} alt="" /> : <div className="thumb" aria-hidden="true" />}
         <div>
           <h2 className="product-info__name">{product.name ?? 'Unknown product'}</h2>
-          <p className="product-info__type">{DOMAIN_LABEL[product.domain]}</p>
+          <p className="product-info__type">{product.medicine ? 'Medicine' : DOMAIN_LABEL[product.domain]}</p>
         </div>
       </div>
-      {showIngredients && (
+      {showIngredients && message && (
         <div className="product-info__ingredients">
           <h3>Ingredients</h3>
-          {status === 'not_found' ? (
-            <p className="muted">No ingredient list found.</p>
-          ) : status === 'error' ? (
-            <p className="muted">Couldn't read the ingredients.</p>
-          ) : ingredients.length > 0 ? (
-            <p>{ingredients.join(', ')}.</p>
-          ) : (
-            <p className="muted">No ingredient list found.</p>
-          )}
+          <p className="muted">{message}</p>
         </div>
       )}
     </section>
@@ -122,11 +133,24 @@ function AllergyBox({ analysis, isGuest, onSignIn }: { analysis: CompletedAnalys
   }
 
   const { allergy } = analysis
-  // 알레르기를 설정하지 않았거나 "없음"으로 저장한 회원은 경고 칸을 숨긴다(사용자 결정)
-  if (!allergy.profile_saved || allergy.applied.length === 0) return null
+  // 한 번도 설정하지 않은 회원: 비교하지 않은 결과이므로 설정을 안내한다
+  if (!allergy.profile_saved) {
+    return (
+      <section className="card" aria-label="Allergy check">
+        <div className="note note--muted note--stack">
+          <p className="strong">Set your allergies to check this product.</p>
+          <button type="button" className="btn btn--primary btn--sm" onClick={() => navigate({ view: 'mypage-allergies' })}>
+            Set allergies
+          </button>
+        </div>
+      </section>
+    )
+  }
+  // "없음"으로 저장한 회원은 확인할 알레르기가 없으므로 칸을 숨긴다
+  if (allergy.applied.length === 0) return null
 
   // 포함 + 포함 가능성은 한 그룹으로 합친다
-  const found = allergy.results.filter((r) => r.evidence === 'contains' || r.evidence === 'may_contain').map((r) => r.allergen)
+  const found = allergy.results.filter((r) => isWarning(r.evidence)).map((r) => r.allergen)
   const unknown = allergy.results.filter((r) => r.evidence === 'unknown').map((r) => r.allergen)
   const notChecked = allergy.unsupported.filter((c) => !unknown.includes(c))
   const notDetected = allergy.results.filter((r) => r.evidence === 'not_detected').map((r) => r.allergen)

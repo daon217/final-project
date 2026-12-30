@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { LegalHost } from './components/Legal'
 import { AuthProvider, useAuth } from './lib/auth'
 import { navigate, useRoute } from './lib/nav'
 import { SignIn, SignUp } from './pages/Auth'
@@ -47,6 +48,7 @@ export default function App() {
   return (
     <AuthProvider>
       <Screens />
+      <LegalHost />
     </AuthProvider>
   )
 }

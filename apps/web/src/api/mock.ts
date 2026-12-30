@@ -1,7 +1,8 @@
 // 서버 주소가 생기기 전까지 쓰는 가짜 API. 실제 API와 같은 모양으로 응답한다.
-// 개발용 시나리오: 주소에 ?mock=food|cosmetic|product|medication|ocr_failed|timeout|not_found|empty
+// 개발용 시나리오: 주소에 ?mock=food|cosmetic|product|medicine|unknown|ocr_failed|timeout|not_found|empty
+//   cosmetic: 일반 상품 + 우유 경고 / product: 일반 상품, 경고 없음 / medicine: 약(food) + 우유 경고 / unknown: 종류 모름 + 땅콩 경고
 import { ApiError } from './client'
-import type { Accepted, Allergies, Alternative, Analysis, BodyInfo, Domain, RecentItem } from './types'
+import type { Accepted, Allergies, Alternative, Analysis, BodyInfo, Domain, IngredientStatus, RecentItem } from './types'
 import { getToken } from '../lib/storage'
 
 const USERS = 'coolpick.mock.users'
@@ -78,41 +79,39 @@ export async function getAnalysis(id: string): Promise<Analysis> {
     return { ...base, state: 'failed', error: { code, message: 'Analysis failed. Allergens were not checked.', retryable: code === 'TIMEOUT' }, ...none }
   }
 
-  const domain: Domain = (['food', 'cosmetic', 'product', 'medication'] as const).find((d) => d === a.scenario) ?? 'food'
-  const names: Record<Domain, string> = {
-    food: 'Organic Peanut Bar',
-    cosmetic: 'Daily Moisturizing Lotion',
-    product: 'Wireless Earbuds X2',
-    medication: 'Whey Protein 2 lb',
-    unknown: 'Unknown product',
+  type Spec = { name: string; domain: Domain; medicine: boolean; hits: string[]; status: IngredientStatus }
+  const specs: Record<string, Spec> = {
+    food: { name: 'Organic Peanut Bar', domain: 'food', medicine: false, hits: ['milk', 'peanut', 'soybean'], status: 'complete' },
+    cosmetic: { name: 'Daily Moisturizing Lotion', domain: 'product', medicine: false, hits: ['milk'], status: 'complete' },
+    product: { name: 'Wireless Earbuds X2', domain: 'product', medicine: false, hits: [], status: 'not_applicable' },
+    medicine: { name: 'Cold & Flu Relief Tablets', domain: 'food', medicine: true, hits: ['milk'], status: 'partial' },
+    unknown: { name: 'Creamy Peanut Butter', domain: 'unknown', medicine: false, hits: ['peanut'], status: 'partial' },
   }
-  const ingredients: Partial<Record<Domain, string[]>> = {
-    food: ['Roasted peanuts', 'sugar', 'whole milk powder', 'palm oil', 'soy lecithin', 'salt', 'natural flavor'],
-    cosmetic: ['Water', 'glycerin', 'fragrance (parfum)', 'lanolin', 'cetyl alcohol', 'milk protein', 'phenoxyethanol'],
-  }
+  const spec = specs[a.scenario] ?? specs.food
+  const { domain, medicine } = spec
   const applied = a.allergies ?? []
-  const checks = domain === 'food'
-  const hits = new Set(domain === 'food' ? ['milk', 'peanut', 'soybean'] : ['milk'])
-  const results = checks
-    ? applied.map((code) => ({
-        allergen: code,
-        evidence: hits.has(code) ? ('contains' as const) : ('unknown' as const),
-        basis: [],
-        message: '',
-      }))
-    : []
+  const hits = new Set(spec.hits)
+  // 일반 상품은 경고할 것만, 나머지는 저장한 알레르기마다 결과가 하나씩 온다
+  const results = applied
+    .filter((code) => domain !== 'product' || hits.has(code))
+    .map((code) => ({
+      allergen: code,
+      evidence: hits.has(code) ? ('contains' as const) : spec.status === 'complete' ? ('not_detected' as const) : ('unknown' as const),
+      basis: [],
+      message: '',
+    }))
   const alternatives =
-    a.scenario === 'empty' || domain === 'medication'
+    a.scenario === 'empty' || medicine
       ? []
       : [1, 2, 3, 4].map((n) => product(n, 'new', domain)).concat([1, 2, 3].map((n) => product(n, 'used', domain, 'https://www.ebay.com/itm/123')))
 
   return {
     ...base,
     state: 'completed',
-    product: { name: names[domain], domain, ingredients: ingredients[domain] ?? null },
+    product: { name: spec.name, domain, medicine },
     allergy: {
       profile_saved: a.allergies !== null,
-      ingredient_status: checks ? 'complete' : 'not_applicable',
+      ingredient_status: spec.status,
       applied,
       unsupported: [],
       results,
@@ -128,11 +127,15 @@ export async function checkLoginId(loginId: string): Promise<{ available: boolea
   return { available: !users()[loginId.toLowerCase()] && loginId.toLowerCase() !== 'coolpick' }
 }
 
-export async function signup(loginId: string, password: string): Promise<{ user_id: string }> {
+export async function signup(loginId: string, password: string, birthDate: string): Promise<{ user_id: string }> {
   await sleep(300)
   const all = users()
   const id = loginId.toLowerCase()
   if (all[id]) fail(409, 'LOGIN_ID_TAKEN', 'This ID is already taken.')
+  const [y, m, d] = birthDate.split('-').map(Number)
+  const now = new Date()
+  const age = now.getFullYear() - y - (now.getMonth() + 1 < m || (now.getMonth() + 1 === m && now.getDate() < d) ? 1 : 0)
+  if (age < 13) fail(403, 'AGE_RESTRICTED', 'You must be at least 13 to sign up.')
   all[id] = { password, allergies: null, body: { height_in: null, weight_lb: null, shoe_size_us: null } }
   write(USERS, all)
   return { user_id: `m_${id}` }
@@ -164,6 +167,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
   const id = requireUser()
   const all = users()
   if (all[id].password !== currentPassword) fail(403, 'INVALID_CREDENTIALS', 'Incorrect password.')
+  if (newPassword === currentPassword) fail(422, 'VALIDATION_FAILED', 'New password must be different.')
   all[id].password = newPassword
   write(USERS, all)
 }
@@ -200,10 +204,12 @@ export async function putBodyInfo(body: BodyInfo): Promise<BodyInfo> {
 export async function getRecent(): Promise<RecentItem[]> {
   await sleep(200)
   requireUser()
-  const day = (d: number) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 10)
+  const at = (days: number) => new Date(Date.now() - days * 86400000).toISOString()
+  const scanned = (name: string, domain: Domain) => ({ name, domain, medicine: false })
   return [
-    { analyzed_on: day(0), product: product(1, 'new', 'food').product },
-    { analyzed_on: day(0), product: product(2, 'used', 'product', 'https://www.ebay.com/itm/1').product },
-    { analyzed_on: day(2), product: product(3, 'new', 'cosmetic', 'https://www.target.com/p/1').product },
+    { analysis_id: 'an_r1', created_at: at(0), product: scanned('Organic Peanut Bar', 'food'), alternative: product(1, 'new', 'food'), allergies_changed: false },
+    { analysis_id: 'an_r2', created_at: at(0), product: scanned('Wireless Earbuds X2', 'product'), alternative: product(2, 'used', 'product', 'https://www.ebay.com/itm/1'), allergies_changed: false },
+    { analysis_id: 'an_r3', created_at: at(1), product: scanned('Chocolate Cookies', 'food'), alternative: null, allergies_changed: true },
+    { analysis_id: 'an_r4', created_at: at(2), product: scanned('Daily Moisturizing Lotion', 'product'), alternative: product(3, 'new', 'product', 'https://www.target.com/p/1'), allergies_changed: false },
   ]
 }

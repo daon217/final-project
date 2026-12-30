@@ -216,8 +216,17 @@ button {
   display: grid;
   gap: 8px;
 }
-.footer a {
+.footer a,
+.footer__links button {
   color: var(--text);
+}
+.footer__links button {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 @media (min-width: 768px) {
   .header__inner {
@@ -807,6 +816,12 @@ svg.danger {
 .checkbox__link {
   color: var(--blue);
   white-space: nowrap;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 .consent-box {
   border: 1px solid var(--border);
@@ -911,4 +926,69 @@ svg.danger {
 }
 .dialog__row > * {
   flex: 1;
+}
+
+/* ---------- 약관·처리방침 팝업 ---------- */
+.dialog--doc {
+  max-width: 720px;
+  max-height: min(85vh, 900px);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  text-align: left;
+}
+.legal {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text);
+  padding-right: 4px;
+}
+.legal:focus {
+  outline: none;
+}
+.legal:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.legal h3 {
+  font-size: 16px;
+  margin: 20px 0 6px;
+}
+.legal h4 {
+  font-size: 14px;
+  margin: 14px 0 4px;
+}
+.legal p,
+.legal ul {
+  margin: 0 0 10px;
+}
+.legal ul {
+  padding-left: 20px;
+}
+.legal li + li {
+  margin-top: 4px;
+}
+.legal .link {
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.legal__table {
+  overflow-x: auto;
+  margin: 0 0 12px;
+}
+.legal table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.legal th,
+.legal td {
+  border: 1px solid var(--border);
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.legal th {
+  background: var(--surface);
 }

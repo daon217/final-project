@@ -6,7 +6,7 @@ export const FOOD_ALLERGENS: AllergenOption[] = [
   { code: 'milk', label: 'Milk' },
   { code: 'egg', label: 'Eggs' },
   { code: 'fish', label: 'Fish' },
-  { code: 'shellfish', label: 'Crustacean shellfish' },
+  { code: 'shellfish', label: 'Shellfish' },
   { code: 'tree_nut', label: 'Tree nuts' },
   { code: 'peanut', label: 'Peanuts' },
   { code: 'wheat', label: 'Wheat' },

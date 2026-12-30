@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type InputHTMLAttributes, type ReactNode } from 'react'
+import { openLegal, type LegalDoc } from '../lib/legal'
 import { AlertIcon, CheckCircleIcon, InfoIcon } from './icons'
 
 // ---- 입력칸 ----
@@ -57,7 +58,7 @@ export function Checkbox({
   checked: boolean
   onChange: (v: boolean) => void
   children: ReactNode
-  link?: { label: string; href: string }
+  link?: { label: string; doc: LegalDoc }
 }) {
   return (
     <div className="checkbox">
@@ -66,9 +67,9 @@ export function Checkbox({
         <span>{children}</span>
       </label>
       {link && (
-        <a className="checkbox__link" href={link.href} target="_blank" rel="noreferrer">
+        <button type="button" className="checkbox__link" onClick={() => openLegal(link.doc)}>
           {link.label}
-        </a>
+        </button>
       )}
     </div>
   )

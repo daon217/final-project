@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import logo from '../assets/coolpick-logo.svg'
 import { useAuth } from '../lib/auth'
+import { openLegal } from '../lib/legal'
 import { navigate } from '../lib/nav'
 
 export const MEDICAL_DISCLAIMER = 'CoolPick does not provide medical advice. If you have severe allergies, consult your doctor.'
@@ -51,7 +52,17 @@ export function Footer() {
       <div className="footer__inner">
         <p>{MEDICAL_DISCLAIMER}</p>
         <p className="footer__links">
-          <a href="#terms">Terms</a> · <a href="#privacy">Privacy</a>
+          <button type="button" onClick={() => openLegal('terms')}>
+            Terms
+          </button>{' '}
+          ·{' '}
+          <button type="button" onClick={() => openLegal('privacy')}>
+            Privacy
+          </button>{' '}
+          ·{' '}
+          <button type="button" onClick={() => openLegal('health-data')}>
+            Consumer Health Data
+          </button>
         </p>
       </div>
     </footer>

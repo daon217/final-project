@@ -34,9 +34,8 @@ const KNOWN_SELLERS: Record<string, string> = {
   'poshmark.com': 'Poshmark',
 }
 
-// 판매처 필드가 없으면 링크 주소에서 이름을 뽑는다. 예: www.amazon.com → Amazon
+// 판매처는 링크 주소에서 이름을 뽑는다. 예: www.amazon.com → Amazon
 export function sellerOf(p: AlternativeProduct): string | null {
-  if (p.seller) return p.seller
   if (!p.url) return null
   let host: string
   try {

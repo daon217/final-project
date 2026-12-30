@@ -9,7 +9,7 @@ import { useAuth } from '../lib/auth'
 import { readConsent, SENSITIVE_CONSENT_SUMMARY, writeConsent, type ConsentState } from '../lib/consent'
 import { navigate, type View } from '../lib/nav'
 import { BodyFields } from './Auth'
-import { MISMATCH_ERROR, PASSWORD_ERROR, validPassword } from '../lib/validation'
+import { bodyErrors, hasBodyErrors, MISMATCH_ERROR, PASSWORD_ERROR, validPassword, type BodyErrors } from '../lib/validation'
 
 const back = () => navigate({ view: 'mypage' })
 
@@ -94,7 +94,7 @@ function ConsentGate({ consent, checked, onChange }: { consent: ConsentState | n
   if (consent === 'granted' || consent === null) return null
   return (
     <div className="consent-box">
-      <Checkbox checked={checked} onChange={onChange} link={{ label: 'View details', href: '#privacy' }}>
+      <Checkbox checked={checked} onChange={onChange} link={{ label: 'View details', doc: 'health-data' }}>
         {SENSITIVE_CONSENT_SUMMARY} (Required to save this info)
       </Checkbox>
     </div>
@@ -172,6 +172,7 @@ export function EditBody() {
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [bodyErr, setBodyErr] = useState<BodyErrors>({})
   const needsConsent = consent !== 'granted'
 
   useEffect(() => {
@@ -190,6 +191,9 @@ export function EditBody() {
   async function save(e: FormEvent) {
     e.preventDefault()
     if (busy || (needsConsent && !agree)) return
+    const errs = bodyErrors({ height, weight, shoe })
+    setBodyErr(errs)
+    if (hasBodyErrors(errs)) return
     setBusy(true)
     setError(null)
     try {
@@ -212,7 +216,7 @@ export function EditBody() {
         <h1 className="page-title">Edit body info</h1>
         {saved && <Banner kind="info">Saved.</Banner>}
         {error && <Banner kind="error">{error}</Banner>}
-        <BodyFields height={height} setHeight={(h) => { setHeight(h); setSaved(false) }} weight={weight} setWeight={(w) => { setWeight(w); setSaved(false) }} shoe={shoe} setShoe={(s) => { setShoe(s); setSaved(false) }} />
+        <BodyFields height={height} setHeight={(h) => { setHeight(h); setSaved(false) }} weight={weight} setWeight={(w) => { setWeight(w); setSaved(false) }} shoe={shoe} setShoe={(s) => { setShoe(s); setSaved(false) }} errors={bodyErr} />
         <ConsentGate consent={consent} checked={agree} onChange={setAgree} />
         <button type="submit" className="btn btn--primary btn--block" disabled={busy || (needsConsent && !agree)}>
           Save changes
@@ -270,6 +274,9 @@ export function WithdrawConsent() {
   )
 }
 
+// 틀린 비밀번호는 비밀번호 변경·탈퇴 합쳐 1분에 5번까지(넘으면 429)
+const TOO_MANY = 'Too many attempts. Please wait a minute and try again.'
+
 // ---------------- 비밀번호 변경 ----------------
 export function ChangePassword() {
   const { handleAuthError } = useAuth()
@@ -301,6 +308,9 @@ export function ChangePassword() {
     } catch (err) {
       if (handleAuthError(err)) return
       if (err instanceof ApiError && err.code === 'INVALID_CREDENTIALS') setCurrentError('Incorrect password.')
+      // 화면에서 길이·확인을 검사하므로 남는 422는 지금 비밀번호와 같은 경우
+      else if (err instanceof ApiError && err.status === 422) setError('Use a password different from your current one.')
+      else if (err instanceof ApiError && err.status === 429) setError(TOO_MANY)
       else setError('Something went wrong. Please try again.')
     } finally {
       setBusy(false)
@@ -348,6 +358,7 @@ export function DeleteAccount() {
       if (handleAuthError(err)) return
       // 비밀번호가 틀려도 로그아웃시키지 않고 다시 입력받는다
       if (err instanceof ApiError && err.status === 403) setPwError('Incorrect password.')
+      else if (err instanceof ApiError && err.status === 429) setError(TOO_MANY)
       else setError('Something went wrong. Please try again.')
       setBusy(false)
     }

@@ -1,9 +1,9 @@
-// 백엔드 API 명세(2026-12-29) 기준 타입. 화면에만 필요한 확장 필드는 optional로 둔다.
+// 백엔드 API 명세(backend main 2bf0230, 2026-12-30) 기준 타입.
 
 export type Evidence = 'contains' | 'may_contain' | 'unknown' | 'not_detected'
 export type IngredientStatus = 'complete' | 'partial' | 'not_found' | 'error' | 'not_applicable'
-// medication·cosmetic은 백엔드가 맞춰 주기로 한 값(아직 명세에 없음)
-export type Domain = 'food' | 'cosmetic' | 'product' | 'medication' | 'unknown'
+// 화장품은 product로 온다. 약 여부는 domain이 아니라 product.medicine으로 판단
+export type Domain = 'food' | 'product' | 'unknown'
 
 export type Ok<T> = { data: T; request_id: string }
 export type Fail = { error: { code: string; message: string; retryable: boolean }; request_id: string }
@@ -40,8 +40,10 @@ export type AlternativeProduct = {
   url: string | null
   image_url: string | null
   price_observed_at: string | null
-  seller?: string | null // 백엔드 추가 요청 중. 없으면 url에서 추출
 }
+
+// 찍은 상품. medicine: true면 약(진통제·감기약 등). false가 "약이 아님"을 보장하지는 않는다
+export type AnalyzedProduct = { name: string | null; domain: Domain; medicine: boolean }
 
 export type Alternative = {
   product: AlternativeProduct
@@ -60,7 +62,7 @@ export type Analysis = AnalysisBase &
     | ({ state: 'failed'; error: { code: AnalysisErrorCode; message: string; retryable: boolean } } & NoResult)
     | {
         state: 'completed'
-        product: { name: string | null; domain: Domain; ingredients?: string[] | null }
+        product: AnalyzedProduct
         allergy: AllergyBlock
         alternatives: Alternative[]
         allergy_excluded: { allergen: number; unknown_ingredients: number } | null
@@ -72,13 +74,16 @@ export type CompletedAnalysis = Extract<Analysis, { state: 'completed' }>
 
 export type Accepted = { analysis_id: string; state: 'queued' | 'running' | 'completed' | 'failed'; status_url: string }
 
-// 최근 추천 리스트(백엔드가 추가하기로 함). 형식은 임시
+// 최근 추천 목록 GET /v2/me/analyses
 export type RecentItem = {
-  analyzed_on: string // YYYY-MM-DD
-  product: AlternativeProduct
+  analysis_id: string
+  created_at: string // ISO 시각. 날짜는 화면의 시간대로 만든다
+  product: AnalyzedProduct // 찍은 상품
+  alternative: Alternative | null // 추천 상품. null이면 카드를 만들지 않음("안전"이라는 뜻 아님)
+  allergies_changed: boolean // 분석 뒤 알레르기를 바꿈 → 다시 분석 안내
 }
 
-// 마이페이지 신체 정보(백엔드가 맞춰 주기로 함). 형식은 임시
+// 마이페이지 신체 정보 GET·PUT /me/body
 export type BodyInfo = {
   height_in: number | null
   weight_lb: number | null

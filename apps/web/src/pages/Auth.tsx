@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { api } from '../api'
 import { ApiError } from '../api/client'
+import { AlertIcon } from '../components/icons'
 import { Page } from '../components/Layout'
 import { Banner, Checkbox, ChipGroup, Field } from '../components/ui'
 import { FOOD_ALLERGENS } from '../lib/allergens'
@@ -8,8 +9,22 @@ import { useAuth } from '../lib/auth'
 import { SENSITIVE_CONSENT_SUMMARY, writeConsent } from '../lib/consent'
 import { navigate } from '../lib/nav'
 import { markReanalyze } from '../lib/storage'
-import { ID_FORMAT_ERROR, ID_HINT, ID_RULE, ID_TAKEN_ERROR, MISMATCH_ERROR, PASSWORD_ERROR, validPassword } from '../lib/validation'
-
+import {
+  AGE_RESTRICTED_ERROR,
+  BIRTH_INVALID_ERROR,
+  birthDateError,
+  bodyErrors,
+  hasBodyErrors,
+  ID_FORMAT_ERROR,
+  ID_HINT,
+  ID_RULE,
+  ID_TAKEN_ERROR,
+  MISMATCH_ERROR,
+  PASSWORD_ERROR,
+  todayLocal,
+  validPassword,
+  type BodyErrors,
+} from '../lib/validation'
 
 // ---------------- 로그인 ----------------
 export function SignIn({ next, created }: { next: string | null; created?: boolean }) {
@@ -71,8 +86,9 @@ export function SignUp() {
   const [checking, setChecking] = useState(false)
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
-  const [touched, setTouched] = useState({ password: false, confirm: false })
+  const [touched, setTouched] = useState({ password: false, confirm: false, birth: false })
   const [birth, setBirth] = useState('')
+  const [birthServerError, setBirthServerError] = useState<string | null>(null)
   const [terms, setTerms] = useState(false)
   const [privacy, setPrivacy] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -80,8 +96,9 @@ export function SignUp() {
 
   const passwordError = touched.password && !validPassword(password) ? PASSWORD_ERROR : null
   const confirmError = touched.confirm && confirm !== password ? MISMATCH_ERROR : null
+  const birthError = birthServerError ?? (touched.birth ? birthDateError(birth) : null)
   const idOk = idCheck?.state === 'available' && idCheck.value === id
-  const canNext = idOk && validPassword(password) && confirm === password && terms && privacy && !busy
+  const canNext = idOk && validPassword(password) && confirm === password && !birthDateError(birth) && terms && privacy && !busy
 
   async function checkId() {
     if (!ID_RULE.test(id)) {
@@ -107,9 +124,11 @@ export function SignUp() {
     setBusy(true)
     setFormError(null)
     try {
-      await api.signup(id, password)
+      await api.signup(id, password, birth)
     } catch (err) {
       if (err instanceof ApiError && err.code === 'LOGIN_ID_TAKEN') setIdCheck({ value: id, state: 'taken' })
+      else if (err instanceof ApiError && err.code === 'AGE_RESTRICTED') setBirthServerError(AGE_RESTRICTED_ERROR)
+      else if (err instanceof ApiError && err.status === 422) setBirthServerError(BIRTH_INVALID_ERROR) // 화면 검사를 통과한 422는 생년월일뿐
       else setFormError('Something went wrong. Please try again.')
       setBusy(false)
       return
@@ -174,12 +193,24 @@ export function SignUp() {
           onBlur={() => setTouched((t) => ({ ...t, confirm: true }))}
           error={confirmError}
         />
-        {/* TODO(backend): 생년월일은 새 API에 없음. 백엔드가 맞춰 주기로 함 */}
-        <Field label="Date of birth" type="date" value={birth} onChange={(e) => setBirth(e.target.value)} max={new Date().toISOString().slice(0, 10)} />
-        <Checkbox checked={terms} onChange={setTerms} link={{ label: 'View', href: '#terms' }}>
+        <Field
+          label="Date of birth"
+          type="date"
+          required
+          value={birth}
+          onChange={(e) => {
+            setBirth(e.target.value)
+            setBirthServerError(null)
+          }}
+          onBlur={() => setTouched((t) => ({ ...t, birth: true }))}
+          min="1900-01-01"
+          max={todayLocal()}
+          error={birthError}
+        />
+        <Checkbox checked={terms} onChange={setTerms} link={{ label: 'View', doc: 'terms' }}>
           I agree to the Terms of Service (Required)
         </Checkbox>
-        <Checkbox checked={privacy} onChange={setPrivacy} link={{ label: 'View', href: '#privacy' }}>
+        <Checkbox checked={privacy} onChange={setPrivacy} link={{ label: 'View', doc: 'privacy' }}>
           I agree to the Privacy Policy (Required)
         </Checkbox>
         <button type="submit" className="btn btn--primary btn--block" disabled={!canNext}>
@@ -199,6 +230,7 @@ function SignUpStep2() {
   const [consent, setConsent] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [bodyErr, setBodyErr] = useState<BodyErrors>({})
 
   const toggle = (code: string) =>
     setSelected((s) => {
@@ -211,6 +243,9 @@ function SignUpStep2() {
   async function save(e: FormEvent) {
     e.preventDefault()
     if (!consent || busy) return
+    const errs = bodyErrors({ height, weight, shoe })
+    setBodyErr(errs)
+    if (hasBodyErrors(errs)) return
     setBusy(true)
     setError(null)
     try {
@@ -237,8 +272,8 @@ function SignUpStep2() {
         <h1>Personalize your checks</h1>
         {error && <Banner kind="error">{error}</Banner>}
         <ChipGroup label="Food allergies" options={FOOD_ALLERGENS} selected={selected} onToggle={toggle} />
-        <BodyFields height={height} setHeight={setHeight} weight={weight} setWeight={setWeight} shoe={shoe} setShoe={setShoe} />
-        <Checkbox checked={consent} onChange={setConsent} link={{ label: 'View details', href: '#privacy' }}>
+        <BodyFields height={height} setHeight={setHeight} weight={weight} setWeight={setWeight} shoe={shoe} setShoe={setShoe} errors={bodyErr} />
+        <Checkbox checked={consent} onChange={setConsent} link={{ label: 'View details', doc: 'health-data' }}>
           {SENSITIVE_CONSENT_SUMMARY} (Required to save this info)
         </Checkbox>
         <div className="form__row">
@@ -261,6 +296,7 @@ export function BodyFields({
   setWeight,
   shoe,
   setShoe,
+  errors = {},
 }: {
   height: { ft: string; inch: string }
   setHeight: (h: { ft: string; inch: string }) => void
@@ -268,16 +304,22 @@ export function BodyFields({
   setWeight: (w: string) => void
   shoe: string
   setShoe: (s: string) => void
+  errors?: BodyErrors
 }) {
   const digits = (v: string) => v.replace(/[^0-9.]/g, '')
   return (
     <>
       <div className="form__row">
-        <Field label="Height (ft)" inputMode="numeric" placeholder="5" value={height.ft} onChange={(e) => setHeight({ ...height, ft: digits(e.target.value) })} />
-        <Field label="Height (in)" inputMode="numeric" placeholder="7" value={height.inch} onChange={(e) => setHeight({ ...height, inch: digits(e.target.value) })} />
-        <Field label="Weight (lb)" inputMode="decimal" placeholder="150" value={weight} onChange={(e) => setWeight(digits(e.target.value))} />
+        <Field label="Height (ft)" inputMode="numeric" placeholder="5" value={height.ft} onChange={(e) => setHeight({ ...height, ft: digits(e.target.value) })} aria-invalid={errors.height ? true : undefined} />
+        <Field label="Height (in)" inputMode="numeric" placeholder="7" value={height.inch} onChange={(e) => setHeight({ ...height, inch: digits(e.target.value) })} aria-invalid={errors.height ? true : undefined} />
+        <Field label="Weight (lb)" inputMode="decimal" placeholder="150" value={weight} onChange={(e) => setWeight(digits(e.target.value))} error={errors.weight} />
       </div>
-      <Field label="Shoe size (US)" inputMode="decimal" placeholder="8.5" value={shoe} onChange={(e) => setShoe(digits(e.target.value))} />
+      {errors.height && (
+        <p className="field__msg field__msg--error" role="alert">
+          <AlertIcon /> {errors.height}
+        </p>
+      )}
+      <Field label="Shoe size (US)" inputMode="decimal" placeholder="8.5" value={shoe} onChange={(e) => setShoe(digits(e.target.value))} error={errors.shoe} />
     </>
   )
 }
