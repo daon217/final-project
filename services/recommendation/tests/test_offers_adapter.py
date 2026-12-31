@@ -24,6 +24,11 @@ def test_observation_with_future_ingredient_field_is_used():
     assert p.ingredients_raw == "밀가루(밀), 버터(우유)"
 
 
+def test_declared_allergens_and_evidence_status_are_kept():
+    p = observation_to_product({**OBS, "allergens_declared": ["milk", "Tree Nuts"], "evidence_status": "image_only"})
+    assert p.allergens_declared == ["milk", "Tree Nuts"] and p.evidence_status == "image_only"
+
+
 def test_fetch_offers_follows_cursor():
     pages = {None: {"items": [{"id": 1}], "next_cursor": "c1"}, "c1": {"items": [{"id": 2}], "next_cursor": None}}
     seen = []

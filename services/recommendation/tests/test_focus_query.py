@@ -22,14 +22,14 @@ def test_shrimp_allergy_on_shrimp_tempura_recommends_other_tempura():
 
     seen = {}
 
-    class Spy:  # LLM 랭커 자리: 받은 검색어를 기록하고 후보 순서대로 고름
+    class Spy:  # 랭커 자리: 받은 검색어를 기록하고 후보 순서대로 고름
         name = "spy"
         def rank(self, profile, query, items, top_k):
             seen["q"] = query
             return [(p.product_id, "") for p, _ in items][:top_k]
 
     rows = [food(1, "비비고 바삭 새우튀김 300g", 0.9, allergens_declared=["shrimp"]),
-            food(2, "사옹원 오징어튀김 500g", 0.6, ingredients_raw="오징어, 밀가루"),
+            food(2, "사옹원 오징어튀김 500g", 0.6, ingredients_raw="Squid, wheat flour"),
             food(3, "[태우한우] 1+ 한우 채끝", 0.6, allergens_declared=["beef"])]
     fake = Fake(rows)
     r = Recommender(fake, fake, fake, Spy()).recommend(

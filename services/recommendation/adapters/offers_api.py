@@ -39,6 +39,9 @@ def _common(d: dict[str, Any], *, source: str, listing: str, url: str | None,
                            "checked_at": checked_at}
     if isinstance(d.get("ingredients"), list) and d["ingredients"]:
         out["ingredients"] = [str(x) for x in d["ingredients"] if str(x).strip()]
+    if isinstance(d.get("allergens_declared"), list):
+        out["allergens_declared"] = [str(x) for x in d["allergens_declared"] if str(x).strip()]
+    out["evidence_status"] = d.get("evidence_status")
     if d.get("price") is not None and d.get("currency"):
         out["price"], out["currency"] = str(d["price"]), d["currency"]
     if url:

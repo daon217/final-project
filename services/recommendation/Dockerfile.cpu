@@ -6,4 +6,4 @@ COPY services/recommendation/requirements-ai.in /tmp/requirements.in
 RUN pip install --no-cache-dir -r /tmp/requirements.in && pip freeze > /opt/installed-packages.txt
 RUN useradd --uid 10001 --create-home developer
 USER developer
-CMD ["python", "-c", "from sentence_transformers import SentenceTransformer; import torch, anthropic; assert not torch.cuda.is_available(); print('Embedding CPU libraries imported; model and paid calls disabled')"]
+CMD ["python", "-c", "from sentence_transformers import SentenceTransformer; import torch; assert not torch.cuda.is_available(); print('Embedding CPU libraries imported; model and paid calls disabled')"]

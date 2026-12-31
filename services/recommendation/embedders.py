@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import math
 import os
+from collections import Counter
+from functools import lru_cache
 from typing import Sequence
 
 from .contracts import CollectedProduct
@@ -21,6 +23,11 @@ def document_text(p: CollectedProduct) -> str:
     return " | ".join(x for x in parts if x)
 
 
+@lru_cache(maxsize=65536)
+def _gram_hash(gram: str) -> int:
+    return int.from_bytes(hashlib.blake2b(gram.encode("utf-8", "surrogatepass"), digest_size=8).digest(), "big")
+
+
 class HashEmbedder:
     def __init__(self, dimensions: int = 384):
         self.dimensions = dimensions
@@ -29,10 +36,10 @@ class HashEmbedder:
     def _vec(self, text: str) -> list[float]:
         v = [0.0] * self.dimensions
         t = "".join(text.lower().split())
-        grams = [t[i:i + n] for n in (1, 2, 3) for i in range(max(len(t) - n + 1, 0))]
-        for g in grams:
-            h = int.from_bytes(hashlib.blake2b(g.encode(), digest_size=8).digest(), "big")
-            v[h % self.dimensions] += 1.0 if (h >> 32) & 1 else -1.0
+        grams = Counter(t[i:i + n] for n in (1, 2, 3) for i in range(max(len(t) - n + 1, 0)))
+        for g, count in grams.items():
+            h = _gram_hash(g)
+            v[h % self.dimensions] += count if (h >> 32) & 1 else -count
         n = math.sqrt(sum(x * x for x in v)) or 1.0
         return [x / n for x in v]
 

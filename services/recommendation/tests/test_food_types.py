@@ -58,7 +58,7 @@ class Fake:
 
 # 실제 DB에서 재현한 점수: '매일두유'와 무관한 상품이 0.5~0.6, 진짜 비슷한 상품은 대두가 들어 있다.
 SOY_MILK_PAGE = [
-    food(1, "[태우한우] 1+ 한우 채끝 구이용 200g", 0.57, allergens_declared=["beef"]),
+    food(1, "[태우한우] 1+ 한우 채끝 구이용 200g", 0.57, allergens_declared=["beef"], ingredients_raw="Beef"),
     food(2, "오늘좋은 크래커 통밀 250g", 0.60),
     food(3, "[차려낸] 짬뽕순두부찌개", 0.71, allergens_declared=["soybean"]),
     food(4, "베지밀 검은콩 두유 190ml", 0.55, allergens_declared=["soybean"]),
@@ -79,12 +79,12 @@ def test_soy_allergy_on_soy_milk_never_recommends_other_kinds():
     assert [v.product_id for v in r.excluded] == ["t:4"]  # 같은 품목(두유)만 알레르기로 빠졌다고 기록
 
 
-def test_llm_picking_nothing_still_shows_same_kind_safe_food():
-    class PicksNothing:  # 학교 LLM이 '왕새우튀김과 다르다'며 {"picks": []}를 돌려준 경우
+def test_ranker_picking_nothing_still_shows_same_kind_safe_food():
+    class PicksNothing:  # '왕새우튀김과 다르다'며 빈 목록을 돌려준 경우
         name = "local"
         def rank(self, *a):
             return []
-    rows = [food(1, "[KF365] 에어프라이어용 생선까스", 0.45, allergens_declared=["wheat"]),
+    rows = [food(1, "[KF365] 에어프라이어용 생선까스", 0.45, allergens_declared=["wheat"], ingredients_raw="Pollock, wheat flour"),
             food(2, "[태우한우] 1+ 한우 채끝", 0.6, allergens_declared=["beef"])]
     fake = Fake(rows)
     r = Recommender(fake, fake, fake, PicksNothing()).recommend(
@@ -93,7 +93,7 @@ def test_llm_picking_nothing_still_shows_same_kind_safe_food():
 
 
 def test_soy_allergy_gets_safe_substitute_even_below_vector_cutoff():
-    almond = food(6, "아몬드브리즈 오리지널 190ml", 0.30, ingredients_raw="정제수, 아몬드, 탄산칼슘")
+    almond = food(6, "아몬드브리즈 오리지널 190ml", 0.30, ingredients_raw="Water, almonds, calcium carbonate")
     r = recommend(SOY_MILK_PAGE + [almond])
     assert [p.name for p in r.picks] == ["아몬드브리즈 오리지널 190ml"]
 
@@ -131,8 +131,8 @@ def test_unknown_kind_borrows_kind_from_same_name_items():
     assert any("품목을 같은 이름 상품에서 추정: 과자·간식" in n for n in r.notes)
 
 
-def test_llm_pick_comes_first_then_filled_to_five_with_other_items():
-    class PicksOne:  # gemma 가 '58g·2개와 가장 부합'이라며 같은 상품 하나만 고른 실제 경우
+def test_ranker_pick_comes_first_then_filled_to_five_with_other_items():
+    class PicksOne:  # '58g·2개와 가장 부합'이라며 같은 상품 하나만 고른 경우
         name = "local"
         def rank(self, profile, query, items, top_k):
             return [("t:1", "요청한 58g 용량과 가장 부합")]
@@ -146,7 +146,7 @@ def test_llm_pick_comes_first_then_filled_to_five_with_other_items():
     fake = Fake(rows)
     r = Recommender(fake, fake, fake, PicksOne()).recommend(
         UserProfile("u"), "해태 아이비 크래커 58g", top_k=8, min_score=0.5, score_margin=0.5, domain="food")
-    # LLM 선택이 맨 앞, 아이비는 2개까지, 나머지는 다른 크래커로 5개
+    # 랭커 선택이 맨 앞, 아이비는 2개까지, 나머지는 다른 크래커로 5개
     assert [p.product_id for p in r.picks] == ["t:1", "t:2", "t:5", "t:6", "t:7"]
     assert r.picks[0].reason == "요청한 58g 용량과 가장 부합" and r.ranker == "local"
     assert {p.reason for p in r.picks[1:]} == {"같은 종류의 비슷한 상품"}

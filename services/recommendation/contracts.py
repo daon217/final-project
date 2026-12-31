@@ -49,7 +49,11 @@ class CollectedProduct:
     condition: str | None = None            # "new" | "used" | "unknown"(판매처가 표시 안 함). 없으면 new 로 봄
     availability: str | None = None         # "available" | "out_of_stock" | "ended" | "suspect"
     checked_at: str | None = None           # 판매 상태를 마지막으로 확인한 시각 (ISO-8601)
+    evidence_status: str | None = None      # 성분 근거 상태(03_형식.md 1장). "reported"가 아니면 성분표 전체로 보지 않음
     schema: str = PRODUCT_SCHEMA
+
+    _LABELS = ("ingredients_raw", "allergen_notice_raw", "cross_contact_raw")
+    _TEXT = (*_LABELS, "category", "brand", "url", "image_url", "description", "evidence_status")
 
     @property
     def product_id(self) -> str:
@@ -87,6 +91,9 @@ class CollectedProduct:
         ing = data.get("ingredients")
         if ing is not None and (not isinstance(ing, list) or not all(isinstance(x, str) for x in ing)):
             errors.append("ingredients 는 문자열 목록")
+        for key in cls._TEXT:
+            if not isinstance(data.get(key), (str, type(None))):
+                errors.append(f"{key} 는 문자열")
         dec = data.get("allergens_declared")
         if dec is not None and (not isinstance(dec, list) or not all(isinstance(x, str) for x in dec)):
             errors.append("allergens_declared 는 문자열 목록")
@@ -95,7 +102,8 @@ class CollectedProduct:
             pass
         if errors:
             raise ContractError(errors)
-        clean = {k: (v.strip() if isinstance(v, str) else v) for k, v in data.items() if k in known}
+        # 표시 원문은 그대로 둔다: 4000자에서 잘린 글의 끝 빈칸을 떼면 잘렸다는 것을 모르게 된다
+        clean = {k: (v.strip() if isinstance(v, str) and k not in cls._LABELS else v) for k, v in data.items() if k in known}
         return cls(**clean)
 
     def to_dict(self) -> dict[str, Any]:
@@ -149,6 +157,10 @@ class SafetyVerdict:
     safe: bool
     reasons: list[str]          # 제외 사유. 예: ["우유(milk): 성분 '탈지분유'"]
     detected: list[str]         # 감지된 알레르기 코드
+    levels: dict[str, str] = field(default_factory=dict)  # 알레르기 코드 -> contains | may_contain | unknown | not_detected
+    unsupported: list[str] = field(default_factory=list)  # 판정할 수 없는 알레르기 코드(프로필·판매처 신고)
+    basis: dict[str, tuple[str, str]] = field(default_factory=dict)  # 알레르기 코드 -> (출처, 근거 문구)
+    ingredient_status: str = "not_found"                  # complete | partial | not_found
 
 
 @dataclass(frozen=True)
@@ -167,7 +179,7 @@ class RecommendationResult:
     query: str
     picks: list[Pick]
     excluded: list[SafetyVerdict]
-    ranker: str                 # "claude" | "rule" | "rule-fallback"
+    ranker: str                 # "code" | "rule" | "rule-fallback"
     notes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:

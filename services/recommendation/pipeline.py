@@ -1,16 +1,16 @@
-"""추천 흐름: 벡터 후보 -> 알레르기 규칙 제외 -> 랭커(LLM 또는 규칙) -> 결과 검증."""
+"""추천 흐름: 벡터 후보 -> 알레르기 규칙 제외 -> 랭커(code_ranker: 검색어 의도 규칙) -> 결과 검증."""
 from __future__ import annotations
 
 import logging
 import re
 from collections import Counter
 
-from .allergens import assess, focus_query
+from .allergens import assess, focus_query, normalize_code
 from .contracts import Candidate
 from .contracts import Pick, RecommendationResult, SafetyVerdict, UserProfile
 from .embedders import document_text
 from .food_types import food_type, same_kind, type_search_terms
-from .product_types import product_same_kind, product_search_terms, product_type
+from .product_types import _TYPES as _PRODUCT_TYPES, ACCESSORY, product_same_kind, product_search_terms, product_type
 from .ports import CatalogRepository, Embedder, Ranker, VectorIndex
 from .rankers import RuleRanker
 from .used_check import AVAILABLE, ListingChecker, verify_used
@@ -131,6 +131,17 @@ _KEYWORD_ALIASES: dict[str, tuple[str, ...]] = {
     "자켓": ("재킷", "jacket", "패딩", "점퍼"),
     "재킷": ("자켓", "jacket", "패딩", "점퍼"),
     "가방": ("숄더백", "백팩", "토트백", "파우치", "bag"),
+    # 주변기기·음향 기본 품목 (영문 상품명 해외 상품도 같은 품목으로)
+    "마우스": ("mouse",),
+    "키보드": ("keyboard",),
+    "모니터": ("monitor",),
+    "헤드폰": ("headphones", "headphone"),
+    "이어폰": ("earbuds", "airpods", "earphones"),
+    "스피커": ("speaker", "soundbar"),
+    "에어팟": ("airpods", "apple", "애플"),
+    "airpods": ("에어팟",),
+    "버즈": ("buds", "갤럭시"),
+    "백팩": ("backpack",),
     "숄더백": ("가방", "백", "bag"),
     # 반려동물 / 생활용품
     "사료": ("팬시피스트", "프리스키", "퓨리나", "고양이", "강아지"),
@@ -155,6 +166,61 @@ _KEYWORD_ALIASES: dict[str, tuple[str, ...]] = {
     "파스타": ("오븐파스타", "스파게티", "면"),
     "스파게티": ("파스타", "오븐파스타"),
 }
+
+
+# 넓은 품목 말(일반 명사). '나이키'·'맥북'·'로지텍' 같은 구체적인 말(브랜드·모델·칩)은 이 말들을 별칭으로 써서 맞추지 않는다
+# ('나이키' 검색에 휠라 운동화가, '맥북' 검색에 그램이 일치로 잡히지 않게). 넓은 말 -> 구체적인 별칭('운동화'->nike)은 그대로.
+# 출처: product_types 품목 이름, _KEYWORD_ALIASES 의 품목 말(키·값), DB 수집 분류(catalog_items.category)에 나온 품목 말,
+# 자주 쓰는 쇼핑 품목. 새 브랜드 별칭에 품목 말을 넣으면 그 말이 여기 있는지 확인한다(없으면 브랜드 검색에 다른 브랜드가 섞임).
+GENERIC_ITEMS = {terms[0] for _, _, terms in _PRODUCT_TYPES if terms} | {
+    # 컴퓨터·주변기기·음향
+    "노트북", "랩탑", "laptop", "notebook", "데스크탑", "본체", "그래픽카드", "에스에스디", "ssd", "nvme", "외장하드", "저장",
+    "모니터", "monitor", "마우스", "mouse", "키보드", "keyboard", "헤드폰", "headphone", "headphones", "헤드셋", "headset",
+    "이어폰", "earphones", "earbuds", "스피커", "speaker", "soundbar", "사운드바", "태블릿", "스마트폰", "휴대폰", "충전기",
+    # 가전
+    "가습기", "에어워셔", "청소기", "전기포트", "전기주전자", "에어컨", "냉장고", "세탁기", "건조기", "전자레인지", "밥솥",
+    "에어프라이어", "드라이기", "선풍기", "공기청정기", "커피머신", "금고",
+    # 신발
+    "운동화", "스니커즈", "sneakers", "shoes", "러닝화", "신발", "구두", "부츠", "boots", "샌들", "sandals", "슬리퍼", "slippers",
+    "로퍼", "로우", "로우탑", "레이서",
+    # 의류·잡화
+    "패딩", "숏패딩", "다운", "down", "구스", "자켓", "재킷", "jacket", "점퍼", "코트", "롱코트", "무스탕", "플리스", "아우터",
+    "상의", "하의", "니트", "티셔츠", "셔츠", "맨투맨", "후드", "청바지", "바지", "치마", "원피스", "트레이닝", "잠옷", "내복",
+    "모자", "양말", "가방", "bag", "백", "백팩", "backpack", "숄더백", "토트백", "파우치", "지갑", "주얼리", "목걸이", "반지",
+    "귀걸이", "시계",
+    # 화장품
+    "화장품", "스킨케어", "skin care", "토너", "세럼", "앰플", "로션", "크림", "선크림", "클렌징", "립스틱", "립글로스",
+    "lip gloss", "틴트", "쿠션", "파운데이션", "아이섀도", "eye shadows", "블러셔", "향수", "샴푸", "바디워시",
+    # 주방·리빙
+    "냄비", "프라이팬", "뚝배기", "접시", "그릇", "컵", "텀블러", "수저", "숟가락", "젓가락", "밀폐용기", "곡물용기",
+    "침대", "매트리스", "의자", "책상", "소파", "캔들", "디퓨저", "인형", "수건", "복사용지",
+    # 반려동물
+    "사료", "고양이사료", "강아지사료", "고양이", "강아지",
+    # 식품(품목 말)
+    "생수", "우유", "두유", "커피", "라면", "과자", "간식", "김치", "만두", "한우", "밀키트", "닭가슴살",
+    "국", "탕", "찌개", "면", "국밥", "해장국", "설렁탕", "곰탕", "삼계탕", "감자탕", "육개장", "갈비탕", "왕갈비탕",
+    "전통 갈비탕", "부대찌개", "김치찌개", "된장찌개", "까스", "돈까스", "돈가스", "치킨까스", "생선까스", "파스타",
+    "스파게티", "오븐파스타",
+}
+
+
+def word_aliases(word: str) -> tuple[str, ...]:
+    """검색 말의 별칭. 구체적인 말은 넓은 품목 말 별칭을 뺀다."""
+    al = _KEYWORD_ALIASES.get(word.lower(), ())
+    return al if word.lower() in GENERIC_ITEMS else tuple(a for a in al if a not in GENERIC_ITEMS)
+
+
+def term_in(term: str, text: str) -> bool:
+    """검색 말이 상품 글(소문자)에 있는가. 영문·숫자 말은 단어 단위로 맞춘다('apple'≠'Napples', 'tuf'≠'TUFF').
+    숫자·복수형은 붙어도 된다('rtx'->'RTX5060', 'macbook'->'MacBooks'). 한글은 붙여 쓰므로('밥반찬') 포함 비교.
+    'for Apple'·'애플용'·'아이폰 호환'은 그 브랜드 제품이 아니라 그 제품'용'이라 일치로 치지 않는다."""
+    term = term.lower()
+    if term.isascii():
+        # 뒤에 영문자가 붙으면 다른 말('tuf'≠'TUFF'). 숫자('RTX5060')와 복수형('MacBooks')은 같은 말로 본다.
+        pat = r"(?<!for )(?<!for the )(?<!compatible with )(?<![a-z0-9])" + re.escape(term) + r"(?:e?s)?(?![a-z])"
+    else:
+        pat = re.escape(term) + r"(?!\s?(?:용(?!량)|호환))"
+    return re.search(pat, text) is not None
 
 
 def name_keywords(query: str) -> list[str]:
@@ -212,10 +278,17 @@ class Recommender:
         score_margin: 가장 비슷한 후보보다 이만큼 이상 낮으면 버린다(0이면 끔). 진짜 비슷한 상품이 있는데(예: 0.86)
         중고라 빠지면 남은 무관 상품(0.54)이 고정 기준점만 넘어 추천되던 문제를 막는다.
         검색어가 비어 있으면 추천하지 않는다 — 예전에는 '추천'이라는 말로 검색해 아무 상품이나 기본처럼 보여줬다."""
+        self.verdicts: dict[str, SafetyVerdict] = {}  # 이번 요청의 판정. 응답에는 넣지 않고 api.py 가 다시 쓴다
         notes: list[str] = []
         original = query
         # 알레르기 단어는 검색에서 빼고 나머지에 집중 (새우 알레르기 + '새우튀김' -> '튀김' 대체품). 안전 판정은 아래 assess 가 그대로 함.
-        query, removed = focus_query(query or "", profile.allergens)
+        # 일반 상품 검색어는 그대로 둔다('Apple MacBook'에서 Apple 을 빼지 않게).
+        query, removed = (query or "", []) if domain == "product" else focus_query(query or "", profile.allergens)
+        if removed and not query.strip() and food_type(original):
+            query = original  # 'Cheddar Cheese'처럼 다 빠져도 품목을 알면 같은 품목의 대체품을 찾는다
+        unsupported = [a for a in profile.allergens if normalize_code(a) is None]
+        if unsupported:
+            notes.append(f"미지원 알레르기 코드: {', '.join(unsupported)} (판정할 수 없음)")
         if removed:
             notes.append(f"{'·'.join(dict.fromkeys(removed))} 알레르기: '{original}' 대신 '{query or '-'}' 중심으로 추천")
         text = " ".join(x for x in (query.strip(), profile.preferences) if x)
@@ -279,6 +352,22 @@ class Recommender:
                     cands = cands + [Candidate(pid, round(cutoff, 6)) for pid in extra]
                     products.update(self.catalog.get_many(extra))
 
+        brand_kinds: set[str] = set()
+        name_hit = lambda p: False
+        if typed and not food and query_kind is None:
+            # 브랜드만 검색('로지텍')하면 품목을 모른다 -> 이름·브랜드에 검색어(별칭 포함)가 든 상품들의 품목만 남긴다
+            # (로지텍 검색에 비슷한 점수의 책이 섞이지 않게). 품목은 상품명으로만 정한다: 넓은 수집 분류('디지털/가전')는 거르지 못함.
+            kws = [k.lower() for w in name_keywords(query) for k in (w, *word_aliases(w))]
+            name_hit = lambda p: any(term_in(k, f"{p.name} {p.brand or ''} {p.category or ''}".lower()) for k in kws)
+            brand_kinds = {product_type(p.name) for p in products.values() if name_hit(p)} - {None, ACCESSORY}
+            if brand_kinds:
+                notes.append(f"품목을 이름이 맞는 상품에서 추정: {'·'.join(sorted(brand_kinds))}")
+
+        def product_ok(p):
+            if brand_kinds:  # 품목 말이 없는 같은 브랜드 상품('Logitech G Pro X Superlight')은 이름이 맞으면 남긴다
+                return name_hit(p) or any(product_same_kind(k, p.name, p.category) for k in brand_kinds)
+            return product_same_kind(query_kind, p.name, p.category)
+
         safe, excluded = [], []
         query_words = name_keywords(query) if food else []
         # 품목 말이 없어 품목을 모르는 상품도 이름이 겹치면('해태제과 아이비 309g') 같은 상품으로 남긴다.
@@ -290,10 +379,10 @@ class Recommender:
                 notes.append(f"인덱스에만 있고 카탈로그에 없음: {c.product_id}")
                 continue
             # 알레르기 검사로 비슷한 상품이 다 빠진 뒤 점수만 넘은 다른 품목(두유 -> 한우)이 남지 않게 먼저 거른다.
-            if food and not (same_kind(query_kind, p.name, p.category, query_words) or same_name(p)) or                     typed and not food and not product_same_kind(query_kind, p.name, p.category):
+            if food and not (same_kind(query_kind, p.name, p.category, query_words) or same_name(p)) or                     typed and not food and not product_ok(p):
                 off_kind += 1
                 continue
-            v = assess(p, profile)
+            v = self.verdicts[p.product_id] = assess(p, profile, food=domain != "product")
             if v.safe:
                 safe.append((p, c.score))
             else:
@@ -302,23 +391,31 @@ class Recommender:
             unknown = "모름, 상품명 단어로 비교" if food else "모름, 액세서리만 제외"
             notes.append(f"다른 품목 {off_kind}건 제외 (품목: {query_kind or unknown})")
 
-        safe, sale_excluded = self._sale_filter(profile, safe, top_k, notes)
+        if typed and not food and query_kind is None and not brand_kinds:
+            # 품목도 브랜드 품목도 모르면 '같은 품목'을 보장할 수 없다. 이름·분류에 검색어가 든 상품이 있으면 그것만 남긴다
+            # (생수 검색에 점수만 넘은 책이 '같은 종류' 대체품으로 채워지지 않게). 하나도 없으면 유사도에 맡긴다('겨울 아우터').
+            hits = [(p, s) for p, s in safe if name_hit(p)]
+            if hits and len(hits) < len(safe):
+                notes.append(f"품목을 몰라 검색어가 이름에 든 상품 {len(hits)}건만 (나머지 {len(safe) - len(hits)}건 제외)")
+                safe = hits
+
+        safe, sale_excluded = self.sellable(profile, safe, top_k, notes)
         excluded.extend(sale_excluded)
 
         ranker_name = self.ranker.name
         picks_raw: list[tuple[str, str]] = []
         if safe:
             try:
-                # LLM 에는 원래 상품명 + 대체품이라는 사실을 줘야 '새우튀김과 다르다'며 다른 튀김을 버리지 않음
+                # 랭커에는 원래 상품명 + 대체품이라는 사실을 줘야 '새우튀김과 다르다'며 다른 튀김을 버리지 않음
                 rank_query = f"{original} ({'·'.join(dict.fromkeys(removed))} 없는 대체품)" if removed else query
                 picks_raw = self.ranker.rank(profile, rank_query, safe, top_k)
-            except Exception as e:  # LLM 장애가 추천 전체를 막지 않도록
+            except Exception as e:  # 랭커 오류가 추천 전체를 막지 않도록
                 log.warning("ranker 실패, 규칙 순위로 대체: %s", e)
                 notes.append(f"{ranker_name} 실패 → 유사도 순으로 대체: {type(e).__name__}")
                 ranker_name = "rule-fallback"
                 picks_raw = RuleRanker().rank(profile, query, safe, top_k)
-            # 같은 품목 확인은 코드가 이미 했다. LLM은 '요청과 똑같은 것'만 고르는 경향이 있어(아이비 크래커 페이지에서
-            # 아이비 1개만), LLM 이 고른 것을 앞에 두고 MIN_PICKS 개까지 같은 품목 안에서 유사도 순으로 채운다.
+            # 같은 품목 확인은 코드가 이미 했다. 랭커가 '요청과 똑같은 것'만 고르는 경우(아이비 크래커 페이지에서
+            # 아이비 1개만)에 대비해, 랭커가 고른 것을 앞에 두고 MIN_PICKS 개까지 같은 품목 안에서 유사도 순으로 채운다.
             safe_ids = {p.product_id for p, _ in safe}
             chosen = list(dict.fromkeys(pid for pid, _ in picks_raw if pid in safe_ids))
             want = min(MIN_PICKS, top_k, len(safe))
@@ -368,7 +465,7 @@ class Recommender:
                 break
         return RecommendationResult(profile.user_id, original, picks, excluded, ranker_name, notes)
 
-    def _sale_filter(self, profile: UserProfile, safe, top_k: int, notes: list[str]):
+    def sellable(self, profile: UserProfile, safe, top_k: int, notes: list[str]):
         """판매 상태 필터. 중고는 설정·도메인 확인 후 상위 후보만 실시간 재확인."""
         keep, excluded, used = [], [], []
         hidden = overseas = 0

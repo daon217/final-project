@@ -1,4 +1,5 @@
 """Authenticated, bounded HTTP adapter for the team's recommendation pipeline."""
+import logging
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -16,8 +17,10 @@ from .adapters.postgres import PgCatalog, PgVectorIndex
 from . import embedding_config as config
 from .contracts import UserProfile, ContractError
 from .pipeline import Recommender
-from .rankers import FALLBACK_MODEL, make_ranker
-from .allergens import ALLERGENS,detect,normalize_code
+from .rankers import make_ranker
+from .allergens import ALLERGENS,normalize_code,page_warnings
+
+log = logging.getLogger(__name__)
 
 
 class Input(BaseModel):
@@ -70,7 +73,7 @@ def health():
     return {'status':'ok','service':'recommendation','implementation':'team-pipeline',
             'business_ready':os.getenv('RECO_EMBEDDER','st') != 'hash',
             'store':'pg','embedder':os.getenv('RECO_EMBEDDER','st'),
-            'ranker':os.getenv('RECO_RANKER','rule')}
+            'ranker':os.getenv('RECO_RANKER','code')}
 
 @app.post('/internal/dev/probe')
 def probe(body:dict,authorization:str=Header(default='')):
@@ -172,49 +175,21 @@ def process(body:Input,authorization:str=Header(default='')):
             raise ValueError('allergens must be a list')
         normalized=[normalize_code(a) or a for a in requested]
         unsupported=[a for a in normalized if a not in ALLERGENS]
-        raw['allergens']=[a for a in normalized if a in ALLERGENS] if body.selected_domain=='food' else []
-        if body.selected_domain!='food':raw['avoid_ingredients']=[]
-        profile=UserProfile.from_dict(raw)
+        # 일반 상품으로 분류돼도 알레르기 목록을 비우지 않는다: 식품이 잘못 분류되면 경고가 사라졌다.
+        raw['allergens']=[a for a in normalized if a in ALLERGENS]
+        if unsupported:  # 응답에 담을 필드가 없어(03_형식.md 의 unsupported) 개수만 남긴다. 코드 값은 건강 정보라 적지 않는다.
+            log.warning('미지원 알레르기 코드 %d개는 판정하지 못함', len(unsupported))
         food=body.selected_domain=='food'
-        declared={normalize_code(x) for x in body.allergens_declared} - {None} if food else set()
-        unknown_declared=[x for x in body.allergens_declared if normalize_code(x) is None] if food else []
-        # OCR 성분 목록에서 '본 제품은 … 사용한 제품과 같은 제조시설에서 제조하고 있습니다' 같은 교차오염 안내 문구는
-        # 실제 함유 원재료가 아니므로 제외한다(표시 대상 19종이 모두 적혀 있어 모든 식품에 알레르기 주의가 뜨던 문제).
-        ocr_ings=[]
-        if food:
-            raw_ings=list(body.ingredients)
-            skip_until=-1
-            import re as _re
-            _facility_end=_re.compile(r'(?:같은|동일한?|가은)?\s*제조\s*시설|제조\s*공장|혼입\s*가능|사용한\s*제[품푼]',_re.I)
-            _facility_start=_re.compile(r'(?:본|이)\s*제[품푼]은',_re.I)
-            for idx_ing,tok in enumerate(raw_ings):
-                if idx_ing<=skip_until:
-                    continue
-                if _facility_end.search(tok):
-                    continue
-                m=_facility_start.search(tok)
-                if m and any(_facility_end.search(nxt) for nxt in raw_ings[idx_ing:idx_ing+6]):
-                    prefix=tok[:m.start()].strip()
-                    if prefix:
-                        ocr_ings.append(prefix)
-                    for j in range(idx_ing+1,min(len(raw_ings),idx_ing+6)):
-                        if _facility_end.search(raw_ings[j]):
-                            skip_until=j
-                    continue
-                ocr_ings.append(tok)
-        # 하단 성분표(body.ingredients)가 아직 화면에 안 보여도 상품명(body.query, 예: '100% 무가당 땅콩버터') 자체에
-        # 알레르기 원료가 명시되어 있으면 즉시 감지해 경고한다.
-        title_ings=[body.query] if food and body.query else []
-        detected=detect(title_ings+ocr_ings+unknown_declared) if food else {}
+        if not food:raw['avoid_ingredients']=[]
+        profile=UserProfile.from_dict(raw)
+        # 이 응답은 아직 evidence 로 'contains'만 보낸다(다른 값은 응답 변경 승인 뒤). 혼입 문구를 빼면 안전해 보여 같은 경고로 보낸다.
+        found=page_warnings(body.query,body.ingredients,body.allergens_declared,raw['allergens'],food=food)
         warnings=[{'type':'allergy','allergen':a,'evidence':'contains',
             'message':f"판매처 알레르기 표시에 {ALLERGENS[a][0]}이(가) 포함되어 있습니다. 상품 표시를 직접 확인해 주세요."}
-            for a in raw['allergens'] if a in declared]
+            for a in found if found[a]=='declared']
         warnings+=[{'type':'allergy','allergen':a,'evidence':'contains',
             'message':f"상품명 또는 성분 표시에서 {ALLERGENS[a][0]} 관련 표현이 감지되었습니다. 상품 표시를 직접 확인해 주세요."}
-            for a in raw['allergens'] if a in detected and a not in declared]
-        # 식품이 아닌 상품(노트북·가전 등)에는 알레르기 경고를 붙이지 않는다.
-        # 성분표를 아직 읽지 못했다고 해서 사용자의 모든 알레르기 항목에 무조건 '알레르기 주의' 경고를 띄우지 않는다.
-        # 실제 성분표나 판매처 표시에서 알레르기 성분이 감지되었을 때만 경고한다.
+            for a in found if found[a]=='text']
         # Internal code 'soy' is the clients' 'soybean'; answer in the code the client sent so its label lookup works.
         for w in warnings:
             if w['allergen']=='soy':w['allergen']='soybean'
@@ -231,13 +206,13 @@ def process(body:Input,authorization:str=Header(default='')):
             # 비우면 infra/workspace/.env.example에 적힌 기본값. 0을 직접 넣어야 끈다.
             min_score=float(os.getenv('RECO_MIN_SCORE') or '0.5')
             margin=float(os.getenv('RECO_SCORE_MARGIN') or '0.25')
-            ranker_kind=os.getenv('RECO_RANKER','rule')
+            ranker_kind=os.getenv('RECO_RANKER','code')
             engine=Recommender(catalog,PgVectorIndex(conn,model_id),
                               embedder,make_ranker(ranker_kind))
             result=engine.recommend(profile,body.query,top_k=8,min_score=min_score,score_margin=margin,
                                     domain=body.selected_domain)  # 프리미엄 5개 + 중고·품절로 빠지는 여유
             # DB에 관련 상품이 전혀 없어 추천 결과가 0건이고, 사용자가 '추천 상품 없을 시 AI 추천(ai_fallback)'을 켠 경우에만
-            # 실시간 쇼핑몰 검색으로 상품을 찾아 적재한 뒤 가벼운 폴백 전용 모델(FALLBACK_MODEL)로 다시 추천한다.
+            # 실시간 쇼핑몰 검색으로 상품을 찾아 적재한 뒤 같은 코드 랭커로 다시 추천한다.
             # 알레르기·기피 성분이 있는 사용자의 식품은 건너뛴다: 실시간 검색 상품은 성분을 모르므로 어차피 모두 제외된다.
             allergic_food=body.selected_domain=='food' and bool(profile.allergens or profile.avoid_ingredients)
             if not result.picks and body.ai_fallback and not allergic_food:
@@ -246,8 +221,7 @@ def process(body:Input,authorization:str=Header(default='')):
                                              catalog,PgVectorIndex(conn,model_id),embedder)
                 if ingested:
                     fb_engine=Recommender(catalog,PgVectorIndex(conn,model_id),
-                                          # FALLBACK_MODEL 은 Claude 모델명: local(gemma) 서버에 넘기면 403 -> 규칙 순위로 떨어짐
-                                          embedder,make_ranker(ranker_kind,model=FALLBACK_MODEL if ranker_kind in ('claude','auto') else None))
+                                          embedder,make_ranker(ranker_kind))
                     result=fb_engine.recommend(profile,body.query,top_k=8,min_score=min_score,score_margin=margin,
                                                domain=body.selected_domain)
             ids=catalog.offer_ids([p.product_id for p in result.picks])

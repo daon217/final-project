@@ -65,8 +65,10 @@ def test_milk_detected_from_ingredients_and_notice(by_id):
 
 
 def test_declared_codes_are_judged_as_codes_not_text():
-    """#59: 'shellfish'·'pine_nut' 은 동의어 글자 매칭으로는 안 잡힌다. 신고 코드는 코드로 판정해야 한다."""
-    assert not detect(split_ingredients("shellfish")) and not detect(split_ingredients("pine_nut"))
+    """#59: 신고 코드는 글자가 아니라 코드로 판정해야 한다. 밑줄로 이은 이름은 글자로도 잡는다(security 1번. 예전에는 못 잡았다)."""
+    assert "pine_nut" in detect(split_ingredients("pine_nut"))
+    # 미국 성분표의 'Contains: Shellfish' 는 실제 표시 문구라 글자로도 잡는다(예전에는 빈 결과를 기대했다).
+    assert "shellfish" in detect(split_ingredients("shellfish"))
     for code in ALLERGENS:
         assert normalize_code(code) == code
     assert [normalize_code(x) for x in ("soybean", "Soybean", "pine nut", "pine-nut", "조개류", "잣", "unknown")] ==         ["soy", "soy", "pine_nut", "pine_nut", "shellfish", "pine_nut", None]
@@ -75,7 +77,9 @@ def test_declared_codes_are_judged_as_codes_not_text():
     for allergen in ("shellfish", "pine_nut", "soy"):
         v = assess(shell, UserProfile("u", allergens=[allergen]))
         assert not v.safe and v.detected == [allergen] and "신고 코드" in v.reasons[0]
-    assert assess(shell, UserProfile("u", allergens=["milk"])).safe  # 신고 코드도 성분 정보로 인정
+    # 2026-12-28 승인: '감지 안 됨'은 성분표 전체가 있을 때만. 신고 코드만 있으면 확인 불가다(예전에는 safe 를 기대했다).
+    v = assess(shell, UserProfile("u", allergens=["milk"]))
+    assert not v.safe and v.levels == {"milk": "unknown"}
 
 
 def test_declared_codes_apply_even_when_notice_text_exists():
@@ -109,7 +113,7 @@ def test_avoid_ingredient(by_id):
 
 # --- 파이프라인 -----------------------------------------------------------
 class EvilRanker:
-    """LLM 이 후보 밖(알레르기 상품)을 고르거나 중복을 내는 경우를 흉내냄."""
+    """랭커가 후보 밖(알레르기 상품)을 고르거나 중복을 내는 경우를 흉내냄."""
     name = "evil"
 
     def rank(self, profile, query, items, top_k):
@@ -117,7 +121,7 @@ class EvilRanker:
 
 
 class BrokenRanker:
-    name = "claude"
+    name = "broken"
 
     def rank(self, *a):
         raise TimeoutError("api down")
@@ -196,56 +200,94 @@ def test_cli_end_to_end(tmp_path, capsys):
                          "demo:protein-bar-004", "demo:mystery-008"}
 
 
-# --- Claude 랭커 (실제 API 호출 없이 응답 형태만 확인) ---------------------------
-def test_claude_ranker_parses_structured_output(tmp_path):
-    from types import SimpleNamespace
-    from services.recommendation.rankers import ClaudeRanker, _Pick, _Picks
+# --- 코드 랭커 ------------------------------------------------------
+def _food(lid, name, cat, price, ings):
+    return CollectedProduct.from_dict({"source": "t", "source_listing_id": lid, "name": name, "category": cat,
+                                       "price": str(price), "currency": "KRW", "ingredients_raw": ings})
 
-    calls = {}
 
-    class FakeMessages:
-        def parse(self, **kw):
-            calls.update(kw)
-            content = kw["messages"][0]["content"]
-            juice = next(l.split("|")[0] for l in content.splitlines() if "|" in l and "주스" in l)
-            return SimpleNamespace(stop_reason="end_turn", usage=SimpleNamespace(input_tokens=10, output_tokens=5),
-                                   parsed_output=_Picks(picks=[
-                                       _Pick(id=juice, reason="달지 않은 100% 과즙"),
-                                       _Pick(id="c99", reason="후보 밖 번호"),
-                                   ]))
+def test_code_ranker_intents():
+    from services.recommendation.code_ranker import CodeRanker
 
-    rec = make_rec(tmp_path, ClaudeRanker(client=SimpleNamespace(messages=FakeMessages())))
-    r = rec.recommend(UserProfile("u", allergens=["milk"]), "주스", top_k=3)
-    assert [p.product_id for p in r.picks] == ["demo:juice-007"]
-    assert r.ranker == "claude" and calls["output_format"] is _Picks
-    content = calls["messages"][0]["content"]
-    assert "버터 쿠키" not in content and "demo:" not in content  # 알레르기 상품·긴 id 는 LLM 에 안 보냄
-    assert any("후보 밖" in n for n in r.notes)
+    rank = lambda q, items, pref="": [pid for pid, _ in CodeRanker().rank(UserProfile("u", preferences=pref), q, items, 3)]
+    soba = _food("soba", "메밀 소바면 100%", "면류", 4800, "메밀가루 100%")
+    udon = _food("udon", "우동면", "면류", 2000, "밀가루(밀) 70%, 정제소금")
+    juice = _food("juice", "사과주스", "음료", 1500, "사과 100%")
+    # '밀가루 없는': 메밀가루는 밀가루가 아님(오탐 없음), 밀가루 든 면은 뒤로, 관련 없는 음료보다 면이 먼저
+    assert rank("밀가루 없는 면", [(udon, 0.9), (juice, 0.8), (soba, 0.1)])[0] == "t:soba"
+    # '제일 싼': 관련 후보 안에서 최저가, 같은 이름은 가장 싼 판매처 하나만
+    a = _food("a", "귀리 오트밀크 1L", "음료", 4200, "귀리 10%")
+    a2 = _food("a2", "귀리 오트밀크 1L", "음료", 3900, "귀리 10%")
+    b = _food("b", "귀리 오트밀크 바리스타", "음료", 4500, "귀리 12%, 설탕")
+    got = CodeRanker().rank(UserProfile("u"), "오트밀크 제일 싼 거", [(b, 0.9), (a, 0.8), (a2, 0.7)], 3)
+    assert [pid for pid, _ in got] == ["t:a2", "t:b"] and "최저가" in got[0][1]
+    # '많은': 이름·원재료의 수치로 비교하고 이유에 그 수치만 씀
+    hi = _food("hi", "닭가슴살 소시지 단백질 18g", "간식", 2000, "닭가슴살 80%")
+    lo = _food("lo", "병아리콩 스낵 단백질 7g", "간식", 2200, "병아리콩 80%")
+    got = CodeRanker().rank(UserProfile("u"), "단백질 많은 간식", [(lo, 0.9), (hi, 0.5)], 2)
+    assert got[0][0] == "t:hi" and "단백질 18g" in got[0][1]
+    # '안 짠': 소금 든 것은 뒤로, 저염 표기는 예외
+    salty = _food("s", "멸치 볶음", "반찬", 4500, "멸치, 간장(대두, 밀), 정제소금 3%")
+    low = _food("l", "저염 김자반", "반찬", 3500, "김, 참기름, 정제소금 1%")
+    assert rank("밥반찬", [(salty, 0.9), (low, 0.5)], pref="짜지 않게")[0] == "t:l"
+    # 꾸밈말('무선')만 맞는 다른 품목(청소기)은 품목 말('마우스', 영문 mouse 포함)이 맞는 후보보다 뒤로
+    vac = _food("v", "무선 스틱 청소기", "가전", 333900, "")
+    mouse = _food("m", "Logitech MX Master 3S Wireless Mouse", "주변기기", 99000, "")
+    got = CodeRanker().rank(UserProfile("u"), "무선 마우스", [(vac, 0.9), (mouse, 0.4)], 2)
+    assert [pid for pid, _ in got] == ["t:m", "t:v"] and got[0][1].startswith("'마우스' 일치")
+    # 모델 검색('맥북')에 다른 노트북은 '노트북' 별칭으로 맞은 걸로 치지 않고 대체품으로 뒤에
+    mac = _food("mac", "Apple MacBook Air 13-inch M4", "", 999, "")
+    gram = _food("gram", "엘지 노트북 그램 15.6", "", 2099000, "")
+    # 넓은 별칭('갈비탕'→'탕')으로만 맞으면 '일치'가 아니라 '관련'
+    gom = _food("gom", "한우 곰탕 600g", "", 9000, "")
+    galbi = _food("galbi", "사미헌 갈비탕", "", 12000, "")
+    got = dict(CodeRanker().rank(UserProfile("u"), "갈비탕", [(gom, 0.9), (galbi, 0.5)], 2))
+    assert got["t:galbi"].startswith("'갈비탕' 일치") and got["t:gom"].startswith("'갈비탕' 관련")
+    got = CodeRanker().rank(UserProfile("u"), "맥북", [(gram, 0.9), (mac, 0.5)], 2)
+    assert [pid for pid, _ in got] == ["t:mac", "t:gram"]
+    assert got[0][1].startswith("'맥북' 일치") and got[1][1].startswith("같은 종류의 비슷한 상품")
+
+
+def test_term_in_matches_english_only_at_word_start():
+    from services.recommendation.pipeline import term_in
+    assert not term_in("apple", "the thigh-napples")          # 단어 중간은 아님
+    assert term_in("apple", "apple airpods pro 2") and term_in("apple", "airpods by apple")
+    assert term_in("rtx", "msi mag codex rtx5060") and term_in("macbook", "macbooks pro")  # 뒤는 열려 있음
+    assert term_in("반찬", "밥반찬 세트")                        # 한글은 포함 비교
+    assert not term_in("tuf", "puma tuff terra sd") and term_in("tuf", "asus tuf a14")  # 뒤에 영문자 붙으면 다른 말
+    # '~용'은 그 브랜드 제품이 아님
+    assert not term_in("apple", "anker maggo power bank for apple watch")
+    assert not term_in("macbook", "usb-c hub compatible with macbook pro")
+    assert not term_in("맥북", "맥북용 파우치 13인치") and not term_in("아이폰", "아이폰 호환 충전기")
+    assert term_in("맥북", "맥북 용량 512gb") and term_in("apple", "apple airpods pro 2 for apple watch")  # 다른 곳에 일치가 있으면 일치
+
+
+def test_word_aliases_brand_vs_item():
+    from services.recommendation.pipeline import word_aliases
+    # 브랜드·모델은 품목 말 별칭을 안 씀, 품목 말은 별칭(브랜드 포함) 그대로
+    assert "마우스" not in word_aliases("로지텍") and "logitech" in word_aliases("로지텍")
+    assert "운동화" not in word_aliases("나이키") and "노트북" not in word_aliases("맥북")
+    assert "갈비탕" in word_aliases("해장국") and "nike" in word_aliases("운동화") and "mouse" in word_aliases("마우스")
+
+
+def test_live_fallback_keywords(monkeypatch):
+    from services.recommendation.live_fallback import extract_search_keywords
+    assert extract_search_keywords("무가당 땅콩버터")[0] == "무가당 땅콩버터"
+    assert extract_search_keywords("무가당") == []  # 수식어만으로는 검색하지 않음
 
 
 def test_allergen_false_friends_not_flagged():
-    """'메밀가루'는 밀, '코코아버터'는 우유가 아님. 괄호로 따로 적힌 알레르기는 그대로 잡음."""
+    """'Buckwheat flour'는 밀, 'cocoa butter'는 우유가 아님. 괄호로 따로 적힌 알레르기는 그대로 잡음."""
     soba = CollectedProduct.from_dict({"source": "t", "source_listing_id": "soba", "name": "메밀면",
-                                       "ingredients_raw": "메밀가루 100%"})
+                                       "ingredients_raw": "Buckwheat flour 100%"})
     choco = CollectedProduct.from_dict({"source": "t", "source_listing_id": "choco", "name": "다크",
-                                        "ingredients_raw": "카카오매스, 코코아버터, 설탕"})
+                                        "ingredients_raw": "Cocoa mass, cocoa butter, sugar"})
     milky = CollectedProduct.from_dict({"source": "t", "source_listing_id": "milky", "name": "쿠키",
                                         "ingredients_raw": "밀가루(밀), 버터(우유)"})
     assert assess(soba, UserProfile.from_dict({"user_id": "u", "allergens": ["wheat"]})).safe
     assert not assess(soba, UserProfile.from_dict({"user_id": "u", "allergens": ["buckwheat"]})).safe
     assert assess(choco, UserProfile.from_dict({"user_id": "u", "allergens": ["milk"]})).safe
     assert not assess(milky, UserProfile.from_dict({"user_id": "u", "allergens": ["milk"]})).safe
-
-
-def test_compact_keeps_cheapest_duplicate():
-    from services.recommendation.compress import compact_candidates
-
-    a = CollectedProduct.from_dict({"source": "s1", "source_listing_id": "a", "name": "귀리 오트밀크 1L",
-                                    "price": "4200", "currency": "KRW"})
-    b = CollectedProduct.from_dict({"source": "s2", "source_listing_id": "b", "name": "귀리 오트밀크 1L",
-                                    "price": "3900", "currency": "KRW"})
-    c = compact_candidates(UserProfile.from_dict({"user_id": "u"}), "오트밀크", [(a, 0.9), (b, 0.8)])
-    assert list(c.id_map.values()) == [b.product_id] and c.dropped_duplicates == 1
 
 
 def test_torch_threads_default_avoids_oversubscription():

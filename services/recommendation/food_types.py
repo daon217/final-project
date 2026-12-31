@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 
+from .medicine import is_pill_like, names_nutrient
+
 # (품목, 이 품목으로 볼 말, 대체품까지 찾을 때 쓸 이름 검색어). 순서가 우선순위다.
 _TYPES: list[tuple[str, str, tuple[str, ...]]] = [
     ("영양식", r"영양식|당뇨식|환자식|뉴케어|그린비아|더케어|케어메이트|하이뮨|프로틴음료|단백질음료|단백질쉐이크|프로틴쉐이크",
@@ -63,6 +65,133 @@ _TYPES: list[tuple[str, str, tuple[str, ...]]] = [
 ]
 _COMPILED = [(name, re.compile(pattern, re.I), search) for name, pattern, search in _TYPES]
 
+# 영어 상품명: (품목, 이 품목으로 볼 낱말, 후보를 이름으로 더 찾을 검색어). 품목 이름은 위 표와 같다.
+# 영어는 마지막 명사가 품목이라 순서가 아니라 '가장 뒤에서 끝나는 말'을 고른다('Peanut Butter Cookies'는 과자).
+_ENGLISH: list[tuple[str, str, tuple[str, ...]]] = [
+    ("영양식", r"protein (?:shake|drink|powder)|meal replacement|nutrition(?:al)? (?:shake|drink)", ("protein shake", "protein powder")),
+    ("건강기능식품", r"(?:multi)?vitamin(?: \w+)?(?: gumm(?:y|ie))?|supplement|probiotic|collagen(?: \w+)?|omega[ -]?3|melatonin|magnesium",
+     ("vitamin", "probiotic", "collagen")),
+    ("국·탕·찌개", r"soup|stew|broth|chowder|bisque|chili|bone broth|ramen soup", ("soup", "stew", "broth")),
+    ("튀김·까스", r"nugget|tempura|chicken tender|corn dog|fish stick|mozzarella stick|onion ring|french frie|spring roll|egg roll",
+     ("nuggets", "tempura", "tenders")),
+    ("밥·도시락", r"fried rice|rice bowl|burrito bowl|risotto|sushi|frozen (?:meal|dinner|entree)", ("fried rice", "rice bowl", "risotto")),
+    ("만두", r"dumpling|gyoza|potsticker|wonton|dim sum|pierogi", ("dumplings", "gyoza", "potstickers")),
+    ("피자·버거", r"pizza|(?:ham|cheese)?burger(?: pattie| patty| bun)?|hot dog|sandwich|burrito|taco", ("pizza", "burger", "burrito")),
+    ("면", r"mac(?:aroni)? (?:&|and|n) cheese|spaghetti|pasta|noodle|ramen|udon|soba|macaroni|penne|fettuccine|linguine|lasagna|"
+           r"ravioli|rigatoni|fusilli|vermicelli|orzo", ("pasta", "noodles", "spaghetti", "ramen", "macaroni")),
+    ("간식바", r"(?:protein|granola|energy|snack|cereal|nutrition|fruit|breakfast) bar", ("protein bar", "granola bar", "energy bar")),
+    ("스프레드·잼", r"(?:peanut|almond|cashew|nut|seed|sunflower(?: seed)?|cookie|apple) butter(?: spread)?|jam|jelly|marmalade|"
+                  r"fruit preserve|preserve|spread|nutella|hummus|tahini", ("peanut butter", "almond butter", "jam", "spread")),
+    ("과자·간식", r"cookie|cracker|chip|crisp|snack|pretzel|popcorn|cand(?:y|ie)|chocolate|gumm(?:y|ie)|biscuit|wafer|rice cake|"
+                r"brownie|trail mix|jerky|marshmallow|lollipop|puff|peanut butter cup|chocolate bar|"
+                r"tortilla chip", ("cookies", "crackers", "chips", "pretzels", "chocolate", "snack")),
+    ("아이스크림", r"ice cream(?: bar| sandwich)?|gelato|sorbet|sherbet|popsicle|frozen (?:yogurt|dessert)",
+     ("ice cream", "gelato", "sorbet", "frozen dessert")),
+    ("빵·베이커리", r"bread|bagel|muffin|cake|cupcake|croissant|donut|doughnut|bun|tortilla|pancake(?: mix)?|waffle|baguette|"
+                  r"pastr(?:y|ie)|dinner roll|pita|scone|pie", ("bread", "bagels", "muffins", "cake", "tortillas")),
+    ("마시는 우유류", r"milk|buttermilk|(?:soy|oat|almond|coconut)milk|creamer|half (?:&|and) half|milk (?:drink|beverage)|"
+                    r"(?:soy|oat|almond|rice) (?:drink|beverage)", ("oat milk", "soy milk", "almond milk", "milk", "creamer")),
+    ("요거트·치즈", r"yogh?urt|kefir|cheese(?: slice| stick| block)?|cheddar|mozzarella|parmesan|butter|margarine|sour cream|"
+                  r"cream cheese|whipping cream|heavy cream|ghee", ("yogurt", "cheese", "butter")),
+    ("음료", r"juice|coffee|tea|soda|cola|water|lemonade|drink|beverage|kombucha|espresso|smoothie|seltzer", ("juice", "coffee", "tea", "drink", "water")),
+    ("두부·콩가공", r"tofu|tempeh|edamame", ("tofu", "tempeh")),
+    ("김치·반찬", r"kimchi|pickle|sauerkraut", ("kimchi", "pickles")),
+    ("장·소스", r"sauce|ketchup|mayo(?:nnaise)?|mustard|dressing|vinegar|(?:olive|vegetable|canola|avocado|sesame|coconut|"
+               r"sunflower|cooking) oil|oil|salsa|gravy|marinade|seasoning|syrup sauce", ("sauce", "ketchup", "mayonnaise", "dressing", "oil")),
+    ("수산물", r"salmon|tuna|shrimp|prawn|crab(?: cake| leg| meat)?|lobster|cod|tilapia|fish|scallop|clam|oyster|mussel|sardine|"
+             r"anchov(?:y|ie)|squid|calamari|seafood|halibut|trout", ("salmon", "tuna", "shrimp", "fish")),
+    ("정육", r"beef|pork|chicken|turkey|lamb|steak|bacon|ham|sausage|ribeye|sirloin|meatball|salami|pepperoni|brisket|deli meat",
+     ("beef", "chicken", "pork", "sausage", "bacon")),
+    ("쌀·곡물", r"rice|oat|oatmeal|cereal|granola|quinoa|barley|muesli|grits|couscous|flour|lentil", ("rice", "oatmeal", "cereal", "granola")),
+    ("과일·채소", r"apple|banana|orange|grape|strawberr(?:y|ie)|blueberr(?:y|ie)|mango|avocado|tomato|potato|onion|carrot|broccoli|"
+                r"spinach|lettuce|mushroom|salad|vegetable|fruit|berr(?:y|ie)|pineapple|peach|eggplant|squash", ("fruit", "vegetables", "salad")),
+    ("달걀", r"eggs|egg whites", ("eggs",)),
+    ("견과", r"nuts|almonds|cashews|walnuts|pecans|pistachios|hazelnuts|macadamias|peanuts|(?:sunflower|pumpkin|chia) seeds",
+     ("almonds", "cashews", "walnuts", "pistachios", "peanuts", "nuts", "seeds")),
+    ("꿀·시럽", r"honey|maple syrup|syrup|agave|molasses", ("honey", "maple syrup")),
+]
+_ENGLISH_COMPILED = [(kind, re.compile(rf"(?<![a-z])(?:{p})(?:e?s)?(?![a-z])", re.I)) for kind, p, _ in _ENGLISH]
+# 이 뒤는 품목이 아니라 맛·용량·재료 설명이다('Canned Tuna in Water', 'Cereal with Honey')
+_ENGLISH_TAIL = re.compile(r"(?<!\s)\s*(?:[,|(\[]|\s[-–—]\s|\s(?:with|in|for|made|from|w/)\s).*", re.I | re.S)
+
+
+# 다른 상품의 맛으로 흔히 쓰는 말. 이 말만으로는 식품 이름이 아니다('Vitamin C 1000 mg Honey Lemon', 'Protein Powder, Chocolate Chip')
+_FLAVOR = re.compile(r"\b(?:(?:chocolate|mint|choc) chips?(?: cookie(?: dough)?)?|cookie dough|cookies? (?:&|and|n|'n'?) cr(?:e|\u00e8)[ae]?me?|(?:chocolate |fudge )?brownie(?: batter)?|birthday cake|cinnamon roll|cereal milk|fruity (?:pebbles )?cereal|"
+                     r"peanut butter(?: cup)?|vanilla ice cream|oatmeal chocolate chips?|chocolate|cocoa|honey|fruits?(?: punch)?|(?:straw|blue|rasp|black|elder|cran)?berr(?:y|ies)|orange|apple|grape|banana|mango|pineapple|peach|gumm(?:y|ies))\b", re.I)
+_MADE_OF_PROTEIN = r"(?:bar|crisp|chip|puff|cereal|granola|pancake|waffle|brownie|bread|bagel|pasta|noodle|oatmeal|yogurt|shake|drink(?! mix)|cookie|muffin|ball|bite|snack|water|coffee|milk|burger|nugget|cracker|pretzel|ice)s?\b"
+# 맛 이름이 뒤에 와도 단백질 보충제다('Whey Protein Powder, Chocolate Brownie'). 바로 뒤가 음식이면('Whey Protein Bar') 아니다
+_PROTEIN = re.compile(rf"\b(?:protein (?:(?:isolate|concentrate|hydrolysate|blend) )?(?:powder|drink mix|shake mix)|protein (?:isolate|concentrate|hydrolysate|blend)|mass gainer|meal replacement (?:shake )?(?:powder|mix))s?\b(?![ -]{_MADE_OF_PROTEIN})", re.I)
+# 'powder' 없는 이름: 'Pea Protein', 'Organic Protein Vanilla 1 lb', '100% Whey'. 'High Protein', '20g Protein', 'Textured Protein' 은 식품의 설명이다
+_BARE_PROTEIN = re.compile(r"(?<!high )(?<!textured )(?<!vegetable )(?<!\dg )(?<!\d g )(?<!grams )(?<!of )\b(?:(?:(?:whey|casein|plant(?:[ -]based)?|vegan|pea|hemp|rice|soy|egg white|bone broth|beef|collagen) )?protein|whey|casein)\b(?![ -](?:coffee|latte)\b)", re.I)
+# 이름 어디에 있든 가루가 아닌 것. 'Cookies & Cream', 'Cookie Dough', 'Iced Coffee' 는 맛이다
+_NOT_POWDER, _VOLUME = re.compile(rf"\b{_MADE_OF_PROTEIN}", re.I), re.compile(r"\b\d+ ?(?:fl\.? ?oz|ml)\b", re.I)
+_PROTEIN_FLAVOR = re.compile(r"\b(?:cookies? (?:&|and|n|'n'?) cr\w+|cookie dough|brownie batter|peanut butter(?: cup)?|birthday cake|cinnamon roll|cereal milk|vanilla ice cream|(?:iced )?(?:coffee|latte)|(?:milk )?chocolate(?! chip cookie)|superfoods?|greens)\b", re.I)
+
+
+def _english_type(text: str) -> str | None:
+    text = re.sub(r"\s+", " ", text)
+    if is_pill_like(text):
+        return "건강기능식품"
+    if is_protein_powder(text):
+        return "영양식"
+    for part in (_ENGLISH_TAIL.sub("", text), text):
+        # 가장 뒤에서 끝나는 말, 같으면 더 긴 말('Peanut Butter'는 버터가 아니라 스프레드)
+        hits = [(m.end(), -m.start(), kind) for kind, pattern in _ENGLISH_COMPILED for m in pattern.finditer(part)]
+        if hits:
+            return max(hits, key=lambda h: h[:2])[2]
+    return None
+
+
+def names_food(name: str | None, flavor: bool = False) -> bool:
+    """식품 말이 이름에 있는가. flavor 가 아니면 맛으로 쓰는 말은 세지 않는다."""
+    rest = name or "" if flavor else _FLAVOR.sub(" ", name or "")
+    return any(pattern.search(rest) for kind, pattern in _ENGLISH_COMPILED if kind not in ("영양식", "건강기능식품"))
+
+
+# 식품 말이 함께 있어도 먹는 것이 아닌 이름
+_BODY_CARE = re.compile(r"\b(?:lotions?|shampoos?|conditioners?|(?:body|face|facial|hand|foot|eye|night) (?:wash|creams?|butter|scrubs?|oil|masks?)|soaps?|cleansers?|moisturi[sz]ers?|serums?|perfumes?|lip (?:balms?|gloss|scrubs?)|lipsticks?|tooth ?pastes?|deodorants?)\b", re.I)
+
+
+def is_edible(name: str | None) -> bool:
+    """식품 말이 있는 이름인가. 'Milk & Honey Body Lotion' 은 아니다."""
+    return (names_food(name) or food_type(name) is not None) and not _BODY_CARE.search(name or "")
+
+
+def is_protein_powder(name: str | None) -> bool:
+    name = re.sub(r"\s+", " ", name or "")
+    if _PROTEIN.search(name):
+        return True
+    head = _ENGLISH_TAIL.sub("", name)  # 'Pea Protein, Great for Shakes' 의 뒤는 맛과 설명이다
+    head = head if _BARE_PROTEIN.search(head) else name
+    found = _BARE_PROTEIN.search(head)
+    if not found and re.search(r"\bpowder\b", name, re.I) and not names_food(name, flavor=True):  # 'Unflavored Powder 25g Protein'. 'Peanut Butter Powder 8g Protein' 은 식품이다
+        found = re.search(r"\bprotein\b", name, re.I)
+    if not found or _VOLUME.search(name):
+        return False
+    rest = head[:found.start()] + " , " + _PROTEIN_FLAVOR.sub(" ", head[found.end():])
+    return not (_NOT_POWDER.search(rest) or names_food(rest))
+
+
+def is_unnamed_supplement(name: str | None) -> bool:
+    """제형이 없어도 보충제로 볼 이름인가: 'Vitamin C 1000 mg', 'Joint Support'. 식품 말이 있으면 아니다('Vitamin D Whole Milk')."""
+    name = name or ""
+    nutrient, benefit, only = names_nutrient(name)
+    if not (nutrient or benefit or only) or re.search(r"\b(?:bars?|puddings?|gum)\b", name, re.I):
+        return False
+    if not (nutrient or benefit) and is_protein_powder(name):  # 상표만으로는 보충제 표를 요구하지 않는다. 단백질의 원료는 full_label() 이 본다
+        return False
+    name = re.sub(r"\bin\b.*", "", name, flags=re.I)  # 'Vitamin D3 in Olive Oil' 의 기름은 담은 것이다
+    if only or benefit or re.search(r"\d ?(?:mg|mcg|iu|billion)\b|flavou?r|powder|liquid|chews?\b", name, re.I):
+        return not names_food(name)  # 'Vitamin C 1000 mg Honey Lemon' 의 꿀은 맛이다
+    return not names_food(name, flavor=True)
+
+
+def is_headed_by(pattern: re.Pattern[str], name: str | None) -> bool:
+    """영어 상품명의 마지막 식품 말이 pattern 인가. 'Oat Milk' 는 우유류이고 'Oat Milk Chocolate' 은 아니다."""
+    text = _ENGLISH_TAIL.sub("", re.sub(r"\s+", " ", name or "").strip())
+    last = max((m.end() for _, kind in _ENGLISH_COMPILED for m in kind.finditer(text)), default=0)
+    return any(m.end() >= last for m in pattern.finditer(text))
+
 
 def food_type(name: str | None, category: str | None = None) -> str | None:
     """상품명으로 품목을 정하고, 모르면 분류 경로로 정한다(분류가 '도시락'인 파스타는 면). 모르면 None."""
@@ -71,16 +200,20 @@ def food_type(name: str | None, category: str | None = None) -> str | None:
         for kind, pattern, _ in _COMPILED:
             if pattern.search(flat):
                 return kind
+        if kind := _english_type(text or ""):
+            return kind
     return None
 
 
 def type_search_terms(kind: str) -> tuple[str, ...]:
     """같은 품목(대체품 포함) 후보를 이름으로 더 찾을 때 쓰는 검색어."""
-    return next((search for name, _, search in _COMPILED if name == kind), ())
+    return tuple(term for name, _, search in _TYPES + _ENGLISH if name == kind for term in search)
 
 
 # 품목을 모를 때 '같은 상품군'으로 볼 공통 단어에서 빼는 말(용량·포장·판매 문구).
-_GENERIC = re.compile(r"^(?:\d.*|[a-z]{1,2}|개입|묶음|박스|세트|선물|증정|무료배송|국내산|대용량)$", re.I)
+_GENERIC = re.compile(r"^(?:\d.*|[a-z]{1,2}|개입|묶음|박스|세트|선물|증정|무료배송|국내산|대용량|"
+                      r"organic|natural|fresh|original|classic|premium|pack|count|the|and|with|for|free|raw|whole|dried|frozen|canned|"
+                      r"large|small|mini|value|size|bag|box|ounces?|pounds?|style|flavou?r(?:ed)?)$", re.I)
 
 
 def same_kind(query_kind: str | None, name: str, category: str | None, query_words: list[str]) -> bool:

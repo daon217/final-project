@@ -3,8 +3,7 @@
 원칙:
 1. 기존 DB 카탈로그 추천 결과가 1건이라도 있으면 절대 호출하지 않는다.
 2. 사용자가 UI 설정에서 '추천 상품 없을 시 AI 추천(ai_fallback)'을 켰을 때만 실행한다.
-3. LLM은 짧은 핵심 검색어(1~2개) 추출과 최종 후보(5~8개) 선택·이유 작성만 담당하여
-   1회당 추가 토큰을 ~200토큰 이내(전체 합산 ~1,000토큰)로 억제한다.
+3. 검색어는 규칙으로 뽑고, 선택·이유는 code_ranker 가 만든다.
 4. 실시간 검색으로 찾은 상품은 즉시 app.catalog_items / app.offers / 임베딩 인덱스에 적재하여
    화면에서 바로 클릭·가격 비교가 가능하고 다음 검색부터는 DB에서 즉시 추천되게 한다.
 """
@@ -24,7 +23,6 @@ from datetime import UTC, datetime
 from .adapters.postgres import PgCatalog, PgVectorIndex, join_product_id
 from .embedders import document_text
 from .pipeline import modifier_keywords, name_keywords
-from .rankers import FALLBACK_MODEL
 
 log = logging.getLogger("recommendation.live_fallback")
 UA = "Mozilla/5.0 (compatible; KkulpickLiveSearch/1.0)"
@@ -82,34 +80,9 @@ def extract_search_keywords(query: str) -> list[str]:
     if out:
         return out[:3]
 
-    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if api_key:
-        try:
-            import anthropic
-            client = anthropic.Anthropic(api_key=api_key, timeout=8.0, max_retries=0)
-            resp = client.messages.create(
-                model=FALLBACK_MODEL,
-                # 최신 모델은 생각 토큰도 max_tokens에 포함한다. 45면 답이 비었다. 과금은 실제 생성분만.
-                max_tokens=1024,
-                output_config={"effort": "low"},
-                system=(
-                    "상품명에서 쇼핑몰에 검색할 '완전한 핵심 품목명' 1~2개만 한 줄에 하나씩 출력해.\n"
-                    "규칙:\n"
-                    "- '무가당', '제로', '카카오', '유기농' 같은 수식어나 재료 앞단어만 단독으로 출력하지 말고 반드시 뒤에 오는 최종 품목 명사(예: '땅콩버터', '다크 초콜릿', '무선 키보드')를 포함해 출력해.\n"
-                    "- 수량·용량·광고문구·설명 금지."
-                ),
-                messages=[{"role": "user", "content": query[:150]}],
-            )
-            for block in resp.content:
-                txt = getattr(block, "text", "") or ""
-                for line in txt.splitlines():
-                    cleaned = re.sub(r"^[\d\-\*\.\)\s]+", "", line).strip()
-                    if 2 <= len(cleaned) <= 30 and cleaned.lower() not in _MODIFIER_ONLY and cleaned not in out:
-                        out.append(cleaned)
-        except Exception as e:
-            log.warning("LLM 검색어 추출 실패, 규칙 키워드로 대체: %s", e)
-
-    return out[:2]
+    # 규칙 키워드가 하나도 없으면(수식어만 있는 검색어 등) 검색어 원문을 그대로 쓴다.
+    q = re.sub(r"\s+", " ", query or "").strip()[:30]
+    return [q] if len(q) >= 2 and q.lower() not in _MODIFIER_ONLY else []
 
 
 def _search_hnsmall(keyword: str, limit: int = 5, domain: str = "product") -> list[dict]:
