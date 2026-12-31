@@ -41,6 +41,7 @@ export function Home({ resultId }: { resultId: string | null }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const pollToken = useRef(0)
   const currentId = useRef<string | null>(null)
+  const pickToken = useRef(0) // 사진을 고를 때마다 바뀜. 변환이 끝났을 때 이미 지운 사진이면 버린다
 
   // 사진 미리보기 URL 정리
   useEffect(() => () => {
@@ -55,6 +56,12 @@ export function Home({ resultId }: { resultId: string | null }) {
   }, [cooldownUntil])
   const cooldown = Math.max(0, Math.ceil((cooldownUntil - now) / 1000))
 
+  // 비회원이 결과 없이 홈에 오면(로그인 화면에서 뒤로 가기·로고) 재분석용으로 보관한 사진을 지운다
+  useEffect(() => {
+    if (!loginId && !resultId) discardPhoto()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // 홈에 한 번 띄우는 안내
   useEffect(() => {
     if (takeNotice() === 'session_expired') setNotice('Your session expired. Please sign in again.')
@@ -62,6 +69,7 @@ export function Home({ resultId }: { resultId: string | null }) {
 
   const reset = useCallback(() => {
     pollToken.current++
+    pickToken.current++
     currentId.current = null
     setSelected(null)
     setPhase({ kind: 'idle' })
@@ -184,6 +192,7 @@ export function Home({ resultId }: { resultId: string | null }) {
 
   async function choose(file: File | undefined) {
     if (!file) return
+    const token = ++pickToken.current
     discardPhoto() // 새 사진을 고르면 이전 보관 사진 삭제
     setNotice(null)
     // 변환 전에 형식과 크기를 먼저 확인한다
@@ -199,8 +208,10 @@ export function Home({ resultId }: { resultId: string | null }) {
     setSelected({ name: file.name, size: file.size, blob: null, previewUrl: null, error: null })
     try {
       const blob = await convertImage(file)
+      if (token !== pickToken.current) return
       setSelected({ name: file.name, size: file.size, blob, previewUrl: URL.createObjectURL(blob), error: null })
     } catch (err) {
+      if (token !== pickToken.current) return
       const msg =
         err instanceof TooLargeImageError
           ? 'This photo is too large. Try a smaller photo or crop it to the label.'
@@ -322,6 +333,7 @@ export function Home({ resultId }: { resultId: string | null }) {
                   aria-label="Remove photo"
                   disabled={phase.kind === 'uploading'}
                   onClick={() => {
+                    pickToken.current++
                     discardPhoto()
                     setSelected(null)
                   }}
