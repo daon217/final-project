@@ -147,8 +147,9 @@ function AllergyBox({ analysis, isGuest, onSignIn }: { analysis: CompletedAnalys
       </section>
     )
   }
-  // "없음"으로 저장한 회원은 확인할 알레르기가 없으므로 칸을 숨긴다
-  if (allergy.applied.length === 0 && allergy.unsupported.length === 0) {
+  // "없음"으로 저장했거나 동의를 철회한 회원에게는 확인하지 않았다고 알린다
+  const codes = [...new Set([...allergy.applied, ...allergy.unsupported, ...allergy.results.map((r) => r.allergen)])]
+  if (codes.length === 0) {
     return (
       <section className="card" aria-label="Allergy check">
         <div className="note note--muted note--stack">
@@ -162,12 +163,11 @@ function AllergyBox({ analysis, isGuest, onSignIn }: { analysis: CompletedAnalys
   }
 
   // 포함 + 포함 가능성은 한 그룹으로 합친다
-  const found = allergy.results.filter((r) => isWarning(r.evidence)).map((r) => r.allergen)
-  const notDetected = allergy.results.filter((r) => r.evidence === 'not_detected' && !found.includes(r.allergen)).map((r) => r.allergen)
+  const evidence = (code: string) => allergy.results.filter((r) => r.allergen === code).map((r) => r.evidence)
+  const found = codes.filter((c) => evidence(c).some(isWarning))
+  const notDetected = codes.filter((c) => !allergy.unsupported.includes(c) && evidence(c).length > 0 && evidence(c).every((e) => e === 'not_detected'))
   // 위 둘이 아니면 모두 "확인 못 함"(모르는 값, 빠진 결과 포함)
-  const unknown = [...new Set([...allergy.applied, ...allergy.unsupported, ...allergy.results.map((r) => r.allergen)])].filter(
-    (c) => !found.includes(c) && !notDetected.includes(c),
-  )
+  const unknown = codes.filter((c) => !found.includes(c) && !notDetected.includes(c))
   const list = (codes: string[]) => codes.map(allergenLabel).join(', ')
   const notice =
     allergy.ingredient_status === 'not_found'

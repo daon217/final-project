@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api } from '../api'
 import { ApiError } from '../api/client'
-import { clearSession, discardPhoto, getLoginId, getToken, setNotice, setSession, TOKEN } from './storage'
-import { navigate } from './nav'
+import { clearSession, discardPhoto, getLoginId, getToken, sessionChanged, setNotice, setSession } from './storage'
+
+// 홈을 새로 불러와서 고른 사진과 진행 중인 업로드까지 비운다
+const reloadHome = () => location.replace(import.meta.env.BASE_URL)
 
 type Auth = {
   loginId: string | null
@@ -37,26 +39,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // 서버 로그아웃이 실패해도 기기에서는 지운다
     }
     forget()
-    location.replace('/') // 새로 불러와서 고른 사진과 진행 중인 업로드까지 비운다
+    reloadHome()
   }, [forget])
 
-  // 다른 탭에서 로그인·로그아웃하면 이 탭도 새로 불러온다(앞 사람 정보로 저장하는 것을 막음)
+  // 다른 탭에서 로그인·로그아웃했으면 이 탭도 새로 불러온다. 잠들었던 탭은 다시 보일 때 확인한다
   useEffect(() => {
-    const onStorage = (e: StorageEvent) => {
-      if (e.key !== TOKEN && e.key !== null) return
+    const sync = () => {
+      if (!sessionChanged()) return
       discardPhoto()
-      location.replace('/')
+      reloadHome()
     }
-    window.addEventListener('storage', onStorage)
-    return () => window.removeEventListener('storage', onStorage)
+    const events = ['storage', 'pageshow', 'focus', 'visibilitychange']
+    events.forEach((e) => window.addEventListener(e, sync))
+    return () => events.forEach((e) => window.removeEventListener(e, sync))
   }, [])
 
   const handleAuthError = useCallback(
     (err: unknown) => {
-      if (err instanceof ApiError && err.status === 401 && err.code === 'AUTH_REQUIRED' && getToken()) {
+      if (err instanceof ApiError && err.status === 401 && err.code === 'AUTH_REQUIRED') {
+        if (!sessionChanged()) setNotice('session_expired')
         forget()
-        setNotice('session_expired')
-        navigate({ view: 'home' }, { replace: true })
+        reloadHome()
         return true
       }
       return false

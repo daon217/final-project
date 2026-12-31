@@ -222,7 +222,7 @@ export function SignUp() {
 }
 
 function SignUpStep2() {
-  const { loginId } = useAuth()
+  const { loginId, handleAuthError } = useAuth()
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [height, setHeight] = useState({ ft: '', inch: '' })
   const [weight, setWeight] = useState('')
@@ -259,7 +259,8 @@ function SignUpStep2() {
       })
       if (loginId) writeConsent(loginId, 'granted')
       navigate({ view: 'home' }, { replace: true })
-    } catch {
+    } catch (err) {
+      if (handleAuthError(err)) return
       setError('Something went wrong. Please try again.')
       setBusy(false)
     }

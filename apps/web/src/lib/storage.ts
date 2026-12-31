@@ -1,7 +1,7 @@
 // 브라우저 저장소. 토큰·로그인 아이디는 localStorage,
 // 게스트 키와 재분석용 사진은 sessionStorage(탭을 닫으면 자동 삭제, 같은 컴퓨터의 다음 사람에게 남지 않음).
 
-export const TOKEN = 'coolpick.token'
+const TOKEN = 'coolpick.token'
 const LOGIN_ID = 'coolpick.login_id'
 const GUEST_KEY = 'coolpick.guest_key'
 const PHOTO = 'coolpick.pending_photo'
@@ -11,18 +11,32 @@ export function getToken(): string | null {
   return localStorage.getItem(TOKEN)
 }
 
+// 이 탭이 화면을 그린 계정의 토큰. 다른 탭이 계정을 바꾸면 저장소의 값과 달라진다
+let tabToken = getToken()
+
+export function sessionChanged(): boolean {
+  return getToken() !== tabToken
+}
+
 export function getLoginId(): string | null {
   return localStorage.getItem(LOGIN_ID)
 }
 
 export function setSession(token: string, loginId: string) {
-  localStorage.setItem(TOKEN, token)
   localStorage.setItem(LOGIN_ID, loginId)
+  localStorage.setItem(TOKEN, token)
+  sessionStorage.removeItem(GUEST_KEY)
+  tabToken = token
 }
 
 export function clearSession() {
-  localStorage.removeItem(TOKEN)
-  localStorage.removeItem(LOGIN_ID)
+  // 다른 탭이 이미 다른 계정으로 로그인했으면 그 로그인은 건드리지 않는다
+  if (!sessionChanged()) {
+    localStorage.removeItem(TOKEN)
+    localStorage.removeItem(LOGIN_ID)
+  }
+  sessionStorage.removeItem(GUEST_KEY)
+  tabToken = null
 }
 
 export function getGuestKey(): string {

@@ -236,11 +236,13 @@ export function WithdrawConsent() {
   async function withdraw() {
     if (!agree || busy || !loginId) return
     setBusy(true)
+    setError(null)
     try {
       // 철회 = 저장된 민감정보와 그것으로 만든 분석 기록 삭제
-      await api.putMyAllergies([])
-      await api.putBodyInfo({ height_in: null, weight_lb: null, shoe_size_us: null })
+      // 알레르기를 마지막에 지운다. 먼저 지우면 중간에 실패했을 때 다른 기기에서 철회 메뉴가 사라진다
       await api.deleteHistory()
+      await api.putBodyInfo({ height_in: null, weight_lb: null, shoe_size_us: null })
+      await api.putMyAllergies([])
       writeConsent(loginId, 'withdrawn')
       navigate({ view: 'mypage' }, { replace: true })
     } catch (err) {

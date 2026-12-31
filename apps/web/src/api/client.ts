@@ -1,5 +1,5 @@
 import type { Fail, Ok } from './types'
-import { getGuestKey, getToken } from '../lib/storage'
+import { getGuestKey, getToken, sessionChanged } from '../lib/storage'
 
 export const API_BASE = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/$/, '')
 
@@ -22,6 +22,8 @@ export const NETWORK_ERROR = 'NETWORK'
 
 // 로그인 상태면 토큰만, 아니면 게스트 키만 붙인다(API 규칙).
 export function authHeaders(): Record<string, string> {
+  // 다른 탭이 계정을 바꿨으면 보내지 않는다(앞 사람 화면의 내용이 뒷사람 계정에 저장되는 것을 막음)
+  if (sessionChanged()) throw new ApiError(401, 'AUTH_REQUIRED', 'Signed in as someone else in another tab.', false, null)
   const token = getToken()
   return token ? { Authorization: `Bearer ${token}` } : { 'X-Guest-Key': getGuestKey() }
 }
