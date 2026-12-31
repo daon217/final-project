@@ -387,10 +387,110 @@ button {
 }
 
 /* ---------- 업로드 ---------- */
+/* 모바일: 소개 → 업로드 → 이용 방법 순서. PC: 왼쪽 소개·이용 방법, 오른쪽 업로드 */
 .home {
   display: flex;
   flex-direction: column;
+  gap: 24px;
+}
+.home__upload {
+  display: flex;
+  flex-direction: column;
   gap: 16px;
+}
+.home__intro {
+  display: grid;
+  gap: 8px;
+}
+.home__title {
+  font-size: 26px;
+  line-height: 1.2;
+  font-weight: 700;
+}
+.home__lead {
+  color: var(--muted);
+  font-size: 15px;
+}
+.home__how {
+  display: grid;
+  gap: 12px;
+}
+.home__how h2 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.step {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.step__num {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--blue-light);
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 600;
+  display: grid;
+  place-items: center;
+}
+.step__title {
+  font-weight: 600;
+  font-size: 15px;
+}
+.step__desc {
+  color: var(--muted);
+  font-size: 13px;
+}
+.home__hint {
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+.home__hint .link {
+  font: inherit;
+  font-weight: 600;
+}
+@media (min-width: 768px) {
+  .home {
+    padding-top: 24px;
+    display: grid;
+    grid-template-columns: minmax(0, 440px) minmax(0, 520px);
+    grid-template-areas:
+      'intro upload'
+      'how upload';
+    grid-template-rows: auto 1fr;
+    justify-content: space-between;
+    column-gap: 48px;
+    row-gap: 32px;
+  }
+  .home__intro {
+    grid-area: intro;
+    gap: 12px;
+  }
+  .home__upload {
+    grid-area: upload;
+    align-self: start;
+  }
+  .home__how {
+    grid-area: how;
+    align-self: start;
+  }
+  .home__title {
+    font-size: 40px;
+  }
+  .home__lead {
+    font-size: 16px;
+  }
 }
 .dropzone {
   border: 1.5px dashed var(--blue-dash);

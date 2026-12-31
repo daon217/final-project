@@ -14,6 +14,11 @@ import { discardPhoto, hasPhoto, keepPhoto, loadPhoto, takeNotice, takeReanalyze
 const POLL_MS = 1000
 const POLL_LIMIT_MS = 120_000
 const ACCEPT = 'image/jpeg,image/png,image/webp'
+const STEPS = [
+  { title: 'Snap', desc: 'Take a photo of the product or its label.' },
+  { title: 'Check', desc: 'We read the label and check it for your allergens.' },
+  { title: 'Pick', desc: 'See similar new and used items from other sellers.' },
+]
 
 type Selected = { name: string; size: number; blob: Blob | null; previewUrl: string | null; error: string | null }
 type Phase =
@@ -272,86 +277,119 @@ export function Home({ resultId }: { resultId: string | null }) {
 
   // ---- 메인(업로드) ----
   return (
-    <Page width="narrow">
+    <Page width="wide">
       <div className="home">
-        {notice && <Banner kind="info">{notice}</Banner>}
+        <div className="home__intro">
+          <h1 className="home__title">
+            Snap a product.
+            <br />
+            Find similar picks.
+          </h1>
+          <p className="home__lead">Take a photo in the store. We'll show similar products and check them for your allergens.</p>
+        </div>
 
-        {!selected ? (
-          <div
-            className={`dropzone${dragging ? ' is-dragging' : ''}`}
-            onDragOver={(e) => {
-              e.preventDefault()
-              setDragging(true)
-            }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={onDrop}
-          >
-            <UploadIcon />
-            <p className="dropzone__title">
-              <span className="mobile-only">Tap to take or choose a photo</span>
-              <span className="desktop-only">Select your file or drag and drop</span>
-            </p>
-            <p className="dropzone__hint">JPG, PNG, WEBP accepted · 1 photo</p>
-            <button type="button" className="btn btn--outline btn--sm" onClick={() => inputRef.current?.click()}>
-              Browse
-            </button>
-          </div>
-        ) : (
-          <div className={`dropzone dropzone--selected${selected.error ? ' is-error' : ''}`}>
-            <div className="file-row">
-              {selected.previewUrl ? <img className="thumb" src={selected.previewUrl} alt="" /> : <div className="thumb" aria-hidden="true" />}
-              <div className="file-row__info">
-                <p className="file-row__name">{selected.name}</p>
-                <p className="file-row__size">{formatBytes(selected.size)}</p>
-              </div>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Remove photo"
-                disabled={phase.kind === 'uploading'}
-                onClick={() => {
-                  discardPhoto()
-                  setSelected(null)
-                }}
-              >
-                <CloseIcon />
+        <div className="home__upload">
+          {notice && <Banner kind="info">{notice}</Banner>}
+
+          {!selected ? (
+            <div
+              className={`dropzone${dragging ? ' is-dragging' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault()
+                setDragging(true)
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={onDrop}
+            >
+              <UploadIcon />
+              <p className="dropzone__title">Take or upload a photo of a product</p>
+              <p className="dropzone__hint">Include the ingredient label for allergy checks</p>
+              <button type="button" className="btn btn--outline btn--sm" onClick={() => inputRef.current?.click()}>
+                Browse
               </button>
             </div>
-            {phase.kind === 'uploading' && (
-              <div className="progress">
-                <div className="progress__label">
-                  <span>Uploading…</span>
-                  <span>{Math.round(phase.progress * 100)}%</span>
+          ) : (
+            <div className={`dropzone dropzone--selected${selected.error ? ' is-error' : ''}`}>
+              <div className="file-row">
+                {selected.previewUrl ? <img className="thumb" src={selected.previewUrl} alt="" /> : <div className="thumb" aria-hidden="true" />}
+                <div className="file-row__info">
+                  <p className="file-row__name">{selected.name}</p>
+                  <p className="file-row__size">{formatBytes(selected.size)}</p>
                 </div>
-                <div className="progress__track" role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(phase.progress * 100)}>
-                  <div className="progress__fill" style={{ width: `${phase.progress * 100}%` }} />
-                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Remove photo"
+                  disabled={phase.kind === 'uploading'}
+                  onClick={() => {
+                    discardPhoto()
+                    setSelected(null)
+                  }}
+                >
+                  <CloseIcon />
+                </button>
               </div>
-            )}
-          </div>
-        )}
-        {selected?.error && (
-          <p className="field__msg field__msg--error" role="alert">
-            {selected.error}
-          </p>
-        )}
-        <input
-          ref={inputRef}
-          type="file"
-          accept={ACCEPT}
-          hidden
-          onChange={(e) => {
-            void choose(e.target.files?.[0])
-            e.target.value = ''
-          }}
-        />
+              {phase.kind === 'uploading' && (
+                <div className="progress">
+                  <div className="progress__label">
+                    <span>Uploading…</span>
+                    <span>{Math.round(phase.progress * 100)}%</span>
+                  </div>
+                  <div className="progress__track" role="progressbar" aria-label="Upload progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(phase.progress * 100)}>
+                    <div className="progress__fill" style={{ width: `${phase.progress * 100}%` }} />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          {selected?.error && (
+            <p className="field__msg field__msg--error" role="alert">
+              {selected.error}
+            </p>
+          )}
+          <input
+            ref={inputRef}
+            type="file"
+            accept={ACCEPT}
+            hidden
+            onChange={(e) => {
+              void choose(e.target.files?.[0])
+              e.target.value = ''
+            }}
+          />
 
-        <button type="button" className="btn btn--primary btn--block" disabled={!canSubmit} onClick={() => selected?.blob && void submitBlob(selected.blob, false)}>
-          {phase.kind === 'uploading' ? 'Uploading…' : converting ? 'Preparing photo…' : cooldown > 0 ? `Try again in ${cooldown}s` : 'Submit'}
-        </button>
-        <button type="button" className="btn btn--outline btn--block" disabled={busy} onClick={() => navigate(loginId ? { view: 'recent' } : { view: 'signin', next: 'recent' })}>
-          <HistoryIcon /> Recent recommendations
-        </button>
+          <button type="button" className="btn btn--primary btn--block" disabled={!canSubmit} onClick={() => selected?.blob && void submitBlob(selected.blob, false)}>
+            {phase.kind === 'uploading' ? 'Uploading…' : converting ? 'Preparing photo…' : cooldown > 0 ? `Try again in ${cooldown}s` : 'Submit'}
+          </button>
+          <button type="button" className="btn btn--outline btn--block" disabled={busy} onClick={() => navigate(loginId ? { view: 'recent' } : { view: 'signin', next: 'recent' })}>
+            <HistoryIcon /> Recent recommendations
+          </button>
+        </div>
+
+        <section className="home__how" aria-labelledby="how-it-works">
+          <h2 id="how-it-works">How it works</h2>
+          <ol className="steps">
+            {STEPS.map((step, i) => (
+              <li key={step.title} className="step">
+                <span className="step__num" aria-hidden="true">
+                  {i + 1}
+                </span>
+                <div>
+                  <p className="step__title">{step.title}</p>
+                  <p className="step__desc">{step.desc}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+          {!loginId && (
+            <p className="home__hint">
+              <button type="button" className="link" disabled={busy} onClick={() => navigate({ view: 'signin' })}>
+                Sign in
+              </button>{' '}
+              to check for your allergens.
+            </p>
+          )}
+        </section>
       </div>
       {failure && <FailureDialog failure={failure} onClose={closeFailure} />}
     </Page>
