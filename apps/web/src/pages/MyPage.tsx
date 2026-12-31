@@ -237,9 +237,10 @@ export function WithdrawConsent() {
     if (!agree || busy || !loginId) return
     setBusy(true)
     try {
-      // 철회 = 저장된 민감정보 삭제
+      // 철회 = 저장된 민감정보와 그것으로 만든 분석 기록 삭제
       await api.putMyAllergies([])
       await api.putBodyInfo({ height_in: null, weight_lb: null, shoe_size_us: null })
+      await api.deleteHistory()
       writeConsent(loginId, 'withdrawn')
       navigate({ view: 'mypage' }, { replace: true })
     } catch (err) {
@@ -256,13 +257,13 @@ export function WithdrawConsent() {
       <div className="card card--danger-tint">
         <p className="strong">If you withdraw consent</p>
         <ul className="bullets">
-          <li>Your saved allergies and body info are deleted.</li>
-          <li>Allergy warnings turn off; results look like a guest's.</li>
+          <li>Your saved allergies, body info, and recommendation history are deleted.</li>
+          <li>We stop checking products for allergens.</li>
           <li>You can give consent again when you edit your info.</li>
         </ul>
       </div>
       <Checkbox checked={agree} onChange={setAgree}>
-        I understand my allergy and body info will be deleted.
+        I understand my allergies, body info, and history will be deleted.
       </Checkbox>
       <button type="button" className="btn btn--danger btn--block" disabled={!agree || busy} onClick={() => void withdraw()}>
         Withdraw consent

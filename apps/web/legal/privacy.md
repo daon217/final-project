@@ -90,7 +90,7 @@ Copies in backups may remain for up to 30 days before they are overwritten. <!--
 You can do these things at any time in **My Page**:
 
 - **See and change** your food allergies and body information.
-- **Withdraw consent** for health data. This deletes your saved allergies and body information.
+- **Withdraw consent** for health data. This deletes your saved allergies, body information, analysis results, and recommendation history.
 - **Delete your account.** This deletes your account, allergies, body information, and recommendation history right away.
 
 Depending on where you live, you may also have the right to:

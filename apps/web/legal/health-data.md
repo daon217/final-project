@@ -35,7 +35,7 @@ We do not use it for advertising and do not use it to infer other health conditi
 
 ## 4. Your consent
 
-We collect consumer health data only after you check the consent box that describes this use. You can **withdraw consent at any time** in **My Page → Withdraw consent**. This deletes your saved allergies and body information. You can keep using CoolPick without allergy checks.
+We collect consumer health data only after you check the consent box that describes this use. You can **withdraw consent at any time** in **My Page → Withdraw consent**. This deletes your saved allergies, body information, analysis results, and recommendation history. You can keep using CoolPick without allergy checks.
 
 ## 5. Sharing
 

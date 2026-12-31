@@ -200,6 +200,11 @@ export async function putBodyInfo(body: BodyInfo): Promise<BodyInfo> {
   return body
 }
 
+export async function deleteHistory(): Promise<void> {
+  await sleep(200)
+  requireUser() // 가짜 최근 추천은 고정 예시라 지울 것이 없다
+}
+
 export async function getRecent(): Promise<RecentItem[]> {
   await sleep(200)
   requireUser()

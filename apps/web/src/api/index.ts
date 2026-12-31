@@ -35,6 +35,7 @@ const real = {
   putMyAllergies: (allergies: string[] | null) => request<Allergies>('PUT', '/me/allergies', { json: { allergies: allergies ?? [] } }),
   getBodyInfo: () => request<BodyInfo>('GET', '/me/body'),
   putBodyInfo: (body: BodyInfo) => request<BodyInfo>('PUT', '/me/body', { json: body }),
+  deleteHistory: () => request<void>('POST', '/v2/me/data-deletions', { json: { scope: 'history' } }),
   getRecent: () => request<RecentItem[]>('GET', '/v2/me/analyses?limit=20'),
 }
 
