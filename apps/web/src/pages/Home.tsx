@@ -43,6 +43,9 @@ export function Home({ resultId }: { resultId: string | null }) {
   const currentId = useRef<string | null>(null)
   const pickToken = useRef(0) // 사진을 고를 때마다 바뀜. 변환이 끝났을 때 이미 지운 사진이면 버린다
 
+  // 화면을 떠나면 진행 중이던 변환 결과를 버린다
+  useEffect(() => () => void pickToken.current++, [])
+
   // 사진 미리보기 URL 정리
   useEffect(() => () => {
     if (selected?.previewUrl) URL.revokeObjectURL(selected.previewUrl)
@@ -138,7 +141,9 @@ export function Home({ resultId }: { resultId: string | null }) {
   const submitBlob = useCallback(
     async (blob: Blob, replace: boolean) => {
       setPhase({ kind: 'uploading', progress: 0 })
-      await keepPhoto(blob)
+      // 회원은 로그인 뒤 재분석이 필요 없으므로 사진을 남기지 않는다
+      if (loginId) discardPhoto()
+      else await keepPhoto(blob)
       try {
         const accepted = await api.submitAnalysis(blob, (p) => setPhase({ kind: 'uploading', progress: p }))
         // 접수 직후 주소에 결과 번호를 붙여 분석 중 새로고침에도 이어서 기다린다
@@ -151,7 +156,7 @@ export function Home({ resultId }: { resultId: string | null }) {
         fail(f)
       }
     },
-    [fail, handleAuthError, poll],
+    [fail, handleAuthError, loginId, poll],
   )
 
   // 주소의 result가 바뀌면(새로고침·뒤로 가기·앞으로 가기) 그에 맞춰 화면을 맞춘다
@@ -170,6 +175,9 @@ export function Home({ resultId }: { resultId: string | null }) {
       setPhase({ kind: 'not_found' })
       return
     }
+    // 다른 결과로 들어왔으면 고르던 사진을 비운다. 남의 결과 옆에 이 사진이 보이면 안 된다
+    pickToken.current++
+    setSelected(null)
     void poll(resultId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resultId])
