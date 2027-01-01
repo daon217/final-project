@@ -46,6 +46,19 @@ VITE_API_BASE_URL=/api VITE_RESULT_PATH=/ npm run build:deploy   # → dist/
 홈 화면이 `file://`나 `app://` 같은 다른 주소로 열리면, 사진을 올린 뒤 사이트 결과 페이지로 넘어갔을 때 사이트에는 그 키가 없어 **"Result not found"**가 됩니다.
 그래서 앱 안의 파일을 `https://coolpickapp.com/home/` 주소인 것처럼 응답해, 홈과 사이트가 저장소(로그인·게스트 키)를 함께 쓰게 합니다.
 
+### 오프라인에서도 열리는 이유
+`https://coolpickapp.com/home/`은 인터넷에 접속하는 주소가 아니라 **앱 안에서 쓰는 이름표**입니다.
+
+1. 새 탭이 `https://coolpickapp.com/home/`을 열려고 하면
+2. 앱이 인터넷에 나가기 **전에** 요청을 먼저 받습니다(Android `shouldInterceptRequest` / Electron `protocol.handle`).
+3. 주소가 `/home/`으로 시작하면 앱 안 파일을 바로 돌려줍니다 → DNS 조회·서버 접속·인증서 확인이 없어 **인터넷 없이 뜹니다**.
+4. `/home/` 밖(검색, 바로가기로 간 사이트, `/api`)만 실제 인터넷으로 나갑니다. 오프라인이면 이것들만 실패합니다.
+
+주의:
+- 가로채기는 **첫 탭을 열기 전에** 등록해야 합니다(Android: WebView를 만들 때 `webViewClient` 설정, Electron: `app.whenReady()` 안에서 창을 띄우기 전).
+- `/home/`을 가로채지 않고 인터넷에서 받아오게 만들면(아래 Electron ⚠️의 대안) 오프라인에서는 홈이 열리지 않습니다.
+- 이 동작은 테스트 도구로 흉내 내어(`/home/`만 빌드 파일로 응답, 나머지 인터넷 차단) 확인했고, 실제 앱에서는 아직 확인 전입니다.
+
 ### 흐름
 ```
 [새 탭] https://coolpickapp.com/home/        ← 앱 안 파일로 응답(인터넷 불필요)
