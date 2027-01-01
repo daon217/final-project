@@ -228,6 +228,33 @@
       ]
     },
     {
+      "name": "browser-home",
+      "path": "apps/browser-home",
+      "runtime": "node",
+      "enabled": true,
+      "version": "22",
+      "install": [
+        [
+          "npm",
+          "ci"
+        ]
+      ],
+      "check": [
+        [
+          "npm",
+          "run",
+          "typecheck"
+        ]
+      ],
+      "build": [
+        [
+          "npm",
+          "run",
+          "build"
+        ]
+      ]
+    },
+    {
       "name": "extension",
       "path": "apps/extension",
       "runtime": "node",
